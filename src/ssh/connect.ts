@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { apiOptionsForCredential } from "../api/options.js"
 import { resolveWorkspace } from "../api/resolver.js"
 import type { ApiOptions } from "../api/types.js"
 import { waitForWorkspaceActive } from "../api/wait.js"
@@ -67,19 +68,20 @@ export async function connectToWorkspace(
 	const env = options.env ?? process.env
 	await ensureSshIntegration({ env })
 
-	const { bearer: key, organizationId } = await resolveCredential(env)
+	const credential = await resolveCredential(env)
+	const key = credential.bearer
+	const apiOptions = apiOptionsForCredential(credential, options)
 
 	// Accepts "<alias>", "<alias>.<domain>", a UUID, or an alias prefix.
 	const ref = workspaceIdFromRef(name)
-	let workspace = await resolveWorkspace(key, ref, { ...options, organizationId })
+	let workspace = await resolveWorkspace(key, ref, apiOptions)
 	if (workspace.status === "suspended" || workspace.status === "initializing") {
 		if (workspace.status === "suspended") {
-			await resumeForConnect(key, workspace.id, { ...options, orgId: organizationId })
+			await resumeForConnect(key, workspace.id, { ...apiOptions, orgId: credential.organizationId })
 		}
 		process.stderr.write("  resuming…")
 		workspace = await waitForWorkspaceActive(key, workspace.id, {
-			...options,
-			organizationId,
+			...apiOptions,
 			timeoutMs: RESUME_WAIT_TIMEOUT_MS,
 			sleep: options.sleep,
 			onTick: (elapsedSeconds) => process.stderr.write(`\r  resuming… ${elapsedSeconds}s`),

@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { captureConsole, cleanupTempDirs, makeTempDir } from "../test-support.js"
+import { captureConsole, cleanupTempDirs, makeTempDir, stubAgentDirEnv, stubFetch } from "../test-support.js"
 import { guardCommand } from "./guard.js"
 import { runSsh } from "./ssh.js"
 
@@ -97,5 +97,40 @@ describe("kimchictl ssh proxy (usage validation)", () => {
 		expect(await guard(["proxy", "ws-1.remote.kimchi.dev", "--port", "nope"])).toBe(2)
 		expect(errors.some((line) => line.includes("one host"))).toBe(true)
 		expect(errors.some((line) => line.includes("--port"))).toBe(true)
+	})
+
+	it("uses the EU control plane and SSO organization for proxy verification", async () => {
+		vi.stubEnv("KIMCHI_API_KEY", undefined)
+		const dir = makeTempDir()
+		stubAgentDirEnv(dir)
+		writeFileSync(
+			join(dir, "auth.json"),
+			JSON.stringify({
+				"kimchi-dev": {
+					type: "oauth",
+					access: "sso-token",
+					refresh: "refresh-token",
+					expires: Date.now() + 3_600_000,
+					region: "eu",
+					tokenUrl: "https://identity.example.test/token",
+					clientId: "client-id",
+					orgId: "org-eu",
+				},
+			}),
+		)
+		const calls: Array<{ url: string; headers: Headers }> = []
+		const fetch = stubFetch(async (url, init) => {
+			calls.push({ url, headers: new Headers(init?.headers) })
+			return new Response("unauthorized", { status: 401 })
+		})
+		captureConsole()
+
+		const code = await guard(["proxy", "ws-1.remote.eu-1.kimchi.dev"], { fetch })
+
+		expect(code).toBe(1)
+		expect(calls).toHaveLength(1)
+		expect(calls[0]?.url).toBe("https://api.eu.cast.ai/ai-optimizer/v1beta/workspace-tokens:verifyKey")
+		expect(calls[0]?.headers.get("Authorization")).toBe("Bearer sso-token")
+		expect(calls[0]?.headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
 	})
 })

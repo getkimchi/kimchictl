@@ -14,7 +14,7 @@
  *   KIMCHI_OAUTH_AUTHORIZE_URL       dev/mock authorization-server override
  *   KIMCHI_OAUTH_TOKEN_URL           dev/mock token-endpoint override
  *   KIMCHI_ORGANIZATIONS_URL         dev/mock override for the user-organizations listing
- *   KIMCHI_OAUTH_AUDIENCE            optional `audience` authorize/token param
+ *   KIMCHI_OAUTH_AUDIENCE            optional override (default: region web app URL)
  *   KIMCHI_OAUTH_USE_ID_TOKEN        "1"/"true" (default) sends the ID token
  *                                    as the bearer; "0" sends the access token
  */
@@ -39,6 +39,9 @@ interface RegionOAuthDefaults {
 	authorizeUrl: string
 	tokenUrl: string
 	clientId: string
+	/** Registered Auth0 API identifier for the region's web app. Required for
+	 * usable refresh tokens; the tenant rejects another region's identifier. */
+	audience: string
 	/** Cast AI API base for the region (org listing lives there). */
 	castApiUrl: string
 }
@@ -54,22 +57,17 @@ const REGION_OAUTH_DEFAULTS: Record<SsoRegionId, RegionOAuthDefaults> = {
 		authorizeUrl: "https://login.kimchi.dev/authorize",
 		tokenUrl: "https://login.kimchi.dev/oauth/token",
 		clientId: "rG3I0gwpiMzjzv1qC2W5s21UMQlNzSlS",
+		audience: "https://app.kimchi.dev",
 		castApiUrl: "https://api.cast.ai",
 	},
 	eu: {
 		authorizeUrl: "https://login.eu.kimchi.dev/authorize",
 		tokenUrl: "https://login.eu.kimchi.dev/oauth/token",
 		clientId: "Bw2sA2DJyUAN2wpGiHU72Wh2Xenw6xma",
+		audience: "https://app.eu.kimchi.dev",
 		castApiUrl: "https://api.eu.cast.ai",
 	},
 }
-
-/** The registered Auth0 API identifier — REQUIRED for usable refresh
- * tokens: without an `audience` param Auth0 issues session-bound tokens it
- * immediately refuses on the refresh grant (verified live: seconds-old
- * refresh tokens rejected as "Unknown or invalid"). Override only for
- * dev/mock setups. */
-export const OAUTH_AUDIENCE = "https://app.kimchi.dev"
 
 function boolEnv(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
 	const value = env[name]?.trim().toLowerCase()
@@ -99,7 +97,7 @@ export function oauthConfigForRegion(region: SsoRegionId, env: NodeJS.ProcessEnv
 		authorizeUrl: nonEmptyEnv(env, "KIMCHI_OAUTH_AUTHORIZE_URL") ?? defaults.authorizeUrl,
 		tokenUrl: nonEmptyEnv(env, "KIMCHI_OAUTH_TOKEN_URL") ?? defaults.tokenUrl,
 		clientId,
-		audience: nonEmptyEnv(env, "KIMCHI_OAUTH_AUDIENCE") ?? OAUTH_AUDIENCE,
+		audience: nonEmptyEnv(env, "KIMCHI_OAUTH_AUDIENCE") ?? defaults.audience,
 		// The org listing lives on the Cast AI users API (castApiUrl), not the
 		// Auth0 tenant — full-URL env override for dev/test (mock AS setups).
 		organizationsUrl: nonEmptyEnv(env, "KIMCHI_ORGANIZATIONS_URL") ?? `${defaults.castApiUrl}/v1/organizations`,

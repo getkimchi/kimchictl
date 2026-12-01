@@ -1,4 +1,4 @@
-import { checkResponse, fetchWithTimeout, resolveEndpoint } from "./http.js"
+import { authHeaders, checkResponse, fetchWithTimeout, resolveEndpoint } from "./http.js"
 import type { ApiOptions } from "./types.js"
 import { RemoteNetworkError } from "./types.js"
 
@@ -28,10 +28,7 @@ export async function verifyApiKey(apiKey: string, options?: ApiOptions): Promis
 		url,
 		{
 			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
-			},
+			headers: authHeaders(apiKey, options?.organizationId, { "Content-Type": "application/json" }),
 		},
 		fetchImpl,
 		30_000,

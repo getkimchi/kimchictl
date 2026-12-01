@@ -1,3 +1,4 @@
+import type { SsoRegionId } from "./oauth-config.js"
 import { KIMCHI_PROVIDER_ID } from "./provider-ids.js"
 
 /**
@@ -11,7 +12,10 @@ import { KIMCHI_PROVIDER_ID } from "./provider-ids.js"
  * remains the harness's file to write and is never created by kimchictl.
  */
 
-const DEFAULT_LLM_ENDPOINT = "https://llm.kimchi.dev"
+const DEFAULT_LLM_ENDPOINTS: Record<SsoRegionId, string> = {
+	us: "https://llm.kimchi.dev",
+	eu: "https://llm.eu.kimchi.dev",
+}
 const FETCH_TIMEOUT_MS = 20_000
 
 export class ModelsFetchError extends Error {
@@ -23,22 +27,28 @@ export class ModelsFetchError extends Error {
 	}
 }
 
-function normalizeLlmEndpoint(endpoint?: string): string {
+function normalizeLlmEndpoint(endpoint: string | undefined, defaultEndpoint: string): string {
 	const trimmed = endpoint?.trim()
-	if (!trimmed) return DEFAULT_LLM_ENDPOINT
+	if (!trimmed) return defaultEndpoint
 	// Mirror the harness: scheme-less values get https:// so `dev.example.com` works.
 	const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
 	return withScheme.replace(/\/+$/, "")
 }
 
 export interface FetchProviderIdsOptions {
-	/** LLM service base URL; default https://llm.kimchi.dev. Env override: KIMCHI_LLM_ENDPOINT. */
+	/** LLM service base URL; defaults by region. Env override: KIMCHI_LLM_ENDPOINT. */
 	endpoint?: string
+	/** SSO region used for the default LLM service base URL; default "us". */
+	region?: SsoRegionId
 	fetch?: typeof globalThis.fetch
 }
 
+function defaultLlmEndpoint(region: SsoRegionId = "us"): string {
+	return DEFAULT_LLM_ENDPOINTS[region]
+}
+
 function resolveLlmEndpoint(options?: FetchProviderIdsOptions): string {
-	return options?.endpoint ?? process.env.KIMCHI_LLM_ENDPOINT ?? DEFAULT_LLM_ENDPOINT
+	return options?.endpoint ?? process.env.KIMCHI_LLM_ENDPOINT ?? defaultLlmEndpoint(options?.region)
 }
 
 /**
@@ -47,7 +57,8 @@ function resolveLlmEndpoint(options?: FetchProviderIdsOptions): string {
  */
 export async function fetchKimchiProviderIds(apiKey: string, options?: FetchProviderIdsOptions): Promise<string[]> {
 	const fetchImpl = options?.fetch ?? globalThis.fetch
-	const url = `${normalizeLlmEndpoint(resolveLlmEndpoint(options))}/v1/models/metadata?include_in_cli=true`
+	const defaultEndpoint = defaultLlmEndpoint(options?.region)
+	const url = `${normalizeLlmEndpoint(resolveLlmEndpoint(options), defaultEndpoint)}/v1/models/metadata?include_in_cli=true`
 
 	const resp = await fetchImpl(url, {
 		headers: { Authorization: `Bearer ${apiKey}` },

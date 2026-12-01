@@ -132,7 +132,10 @@ export async function runLogin(args: string[], deps: LoginDeps = {}): Promise<nu
 		// bearer; falls back to the ids already in models.json/auth.json.
 		let fetchedIds: string[] = []
 		try {
-			fetchedIds = await fetchKimchiProviderIds(credential.access, { fetch: deps.fetch })
+			fetchedIds = await fetchKimchiProviderIds(credential.access, {
+				fetch: deps.fetch,
+				region: ssoRegion,
+			})
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err)
 			console.error(

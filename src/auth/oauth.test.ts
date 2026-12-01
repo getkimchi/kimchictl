@@ -10,7 +10,7 @@ import {
 	type SsoCredential,
 	selectOrganization,
 } from "./oauth.js"
-import type { SsoRegionId } from "./oauth-config.js"
+import type { KimchiOAuthConfig, SsoRegionId } from "./oauth-config.js"
 
 /**
  * Full CAST AI SSO flow tests against a mock Auth0 tenant + Cast AI users
@@ -26,6 +26,7 @@ import type { SsoRegionId } from "./oauth-config.js"
 interface RecordedGrant {
 	grantType: string
 	refreshToken?: string
+	audience: string | undefined
 }
 
 interface MockAuthServer {
@@ -100,6 +101,7 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 				grants.push({
 					grantType: params.get("grant_type") ?? "",
 					refreshToken: params.get("refresh_token") ?? undefined,
+					audience: params.get("audience") ?? undefined,
 				})
 				const grant = params.get("grant_type")
 				if (grant !== "authorization_code" && grant !== "refresh_token") {
@@ -172,7 +174,10 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 
 // --- Helpers -----------------------------------------------------------------
 
-function configFor(mock: { authorizeUrl: string; tokenUrl: string; organizationsUrl: string }) {
+function configFor(
+	mock: { authorizeUrl: string; tokenUrl: string; organizationsUrl: string },
+	overrides: Partial<KimchiOAuthConfig> = {},
+) {
 	// The mock AS is plain HTTP; openid-client refuses non-HTTPS token
 	// endpoints unless TLS checks are disabled for the configuration. The
 	// login path under test here is our orchestration (callback → exchange →
@@ -182,8 +187,10 @@ function configFor(mock: { authorizeUrl: string; tokenUrl: string; organizations
 		authorizeUrl: mock.authorizeUrl,
 		tokenUrl: mock.tokenUrl,
 		clientId: "mock-client-id",
+		audience: "https://app.kimchi.dev",
 		organizationsUrl: mock.organizationsUrl,
 		useIdToken: true,
+		...overrides,
 	}
 }
 
@@ -243,7 +250,8 @@ describe("loginWithCastAiOauth", () => {
 			const port = await freePort()
 			const selections: string[] = []
 			const authorizeUrls: string[] = []
-			const credential = await loginWithCastAiOauth(configFor(mock), {
+			const audience = "https://app.eu.kimchi.dev"
+			const credential = await loginWithCastAiOauth(configFor(mock, { region: "eu", audience }), {
 				callbackPort: port,
 				open: async (url) => {
 					// The "browser": the mock's /authorize 302s to the loopback
@@ -262,6 +270,7 @@ describe("loginWithCastAiOauth", () => {
 			// The authorize URL targets the loopback redirect URI on our port
 			// (URL-encoded inside the query string).
 			expect(authorizeUrls[0]).toContain(`redirect_uri=${encodeURIComponent(`http://localhost:${port}/callback`)}`)
+			expect(authorizeUrls[0]).toContain(`audience=${encodeURIComponent(audience)}`)
 			// The org prompt rendered the numbered list.
 			expect(selections[0]).toContain("1) Alpha Org")
 			expect(selections[0]).toContain("2) Beta Org")
@@ -272,7 +281,8 @@ describe("loginWithCastAiOauth", () => {
 			expect(credential.access).toMatch(/^eyJ/) // the JWT ID token
 			expect(credential.refresh).toBe("mock-refresh-token-1")
 			expect(credential.expires).toBeGreaterThan(Date.now() + 3600_000 - 65_000)
-			expect(credential.region).toBe("us")
+			expect(credential.region).toBe("eu")
+			expect(credential.audience).toBe(audience)
 			expect(credential.tokenUrl).toBe(mock.tokenUrl)
 			expect(credential.clientId).toBe("mock-client-id")
 			expect(credential.idToken).toBe(credential.access)
@@ -282,7 +292,7 @@ describe("loginWithCastAiOauth", () => {
 
 			// The org listing was fetched with the ID-token bearer.
 			expect(mock.orgRequests).toEqual([{ authorization: `Bearer ${credential.access}` }])
-			expect(mock.grants).toEqual([{ grantType: "authorization_code", refreshToken: undefined }])
+			expect(mock.grants).toEqual([{ grantType: "authorization_code", refreshToken: undefined, audience }])
 		} finally {
 			await mock.close()
 		}
@@ -301,7 +311,15 @@ describe("loginWithCastAiOauth", () => {
 			})
 			const credential = await loginPromise
 			expect(credential.orgId).toBe("org-alpha")
-			expect(mock.grants).toHaveLength(1)
+			expect(credential.region).toBe("us")
+			expect(credential.audience).toBe("https://app.kimchi.dev")
+			expect(mock.grants).toEqual([
+				{
+					grantType: "authorization_code",
+					refreshToken: undefined,
+					audience: "https://app.kimchi.dev",
+				},
+			])
 		} finally {
 			await mock.close()
 		}
@@ -333,17 +351,19 @@ describe("loginWithCastAiOauth", () => {
 })
 
 describe("refreshCredential", () => {
-	it("renews with grant_type=refresh_token, rotates the refresh token, and carries the org", async () => {
+	it("renews with grant_type=refresh_token, rotates the refresh token, and carries audience and org", async () => {
 		const mock = await startMockAuthServer()
 		try {
+			const audience = "https://app.eu.kimchi.dev"
 			const stored: SsoCredential = {
 				type: "oauth",
 				access: "old-id-token",
 				refresh: "mock-refresh-token-1",
 				expires: Date.now() - 1000,
-				region: "us",
+				region: "eu",
 				tokenUrl: mock.tokenUrl,
 				clientId: "mock-client-id",
+				audience,
 				useIdToken: true,
 				orgId: "org-beta",
 				orgName: "Beta Org",
@@ -351,9 +371,10 @@ describe("refreshCredential", () => {
 			expect(needsRefresh(stored)).toBe(true)
 
 			const next = await refreshCredential(stored)
-			expect(mock.grants).toEqual([{ grantType: "refresh_token", refreshToken: "mock-refresh-token-1" }])
+			expect(mock.grants).toEqual([{ grantType: "refresh_token", refreshToken: "mock-refresh-token-1", audience }])
 			// The mock returns the same refresh token — rotation-safe keep.
 			expect(next.refresh).toBe("mock-refresh-token-1")
+			expect(next.audience).toBe(audience)
 			// New ID token as bearer, fresh expiry, org carried over.
 			expect(next.access).toMatch(/^eyJ/)
 			expect(next.expires).toBeGreaterThan(Date.now() + 3600_000 - 65_000)

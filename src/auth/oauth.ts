@@ -370,8 +370,8 @@ export async function loginWithCastAiOauth(
 				{
 					pkceCodeVerifier: pkceVerifier,
 					expectedState: state,
-					...(config.audience ? { audience: config.audience } : {}),
 				},
+				config.audience ? { audience: config.audience } : undefined,
 			)
 		} catch (err) {
 			throw toTokenError(err)

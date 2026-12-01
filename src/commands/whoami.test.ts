@@ -40,6 +40,36 @@ describe("kimchictl whoami", () => {
 		expect(errors).toEqual(["(authenticated via auth.json)"])
 	})
 
+	it("uses the EU control plane and SSO organization header", async () => {
+		const dir = makeTempDir()
+		stubAgentDirEnv(dir)
+		writeFileSync(
+			join(dir, "auth.json"),
+			JSON.stringify({
+				"kimchi-dev": {
+					type: "oauth",
+					access: "sso-token",
+					refresh: "refresh-token",
+					expires: Date.now() + 3_600_000,
+					region: "eu",
+					tokenUrl: "https://identity.example.test/token",
+					clientId: "client-id",
+					orgId: "org-eu",
+				},
+			}),
+		)
+		captureConsole()
+		const fetch = stubFetch(async (url, init) => {
+			expect(url).toBe("https://api.eu.cast.ai/v1/me")
+			const headers = new Headers(init?.headers)
+			expect(headers.get("Authorization")).toBe("Bearer sso-token")
+			expect(headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
+			return jsonResponse({ id: "user-eu" })
+		})
+
+		expect(await guardedWhoami([], { fetch })).toBe(0)
+	})
+
 	it("prints JSON with --output json", async () => {
 		const dir = makeTempDir()
 		stubAgentDirEnv(dir)
