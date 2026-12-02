@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanupTempDirs, jsonResponse, makeTempDir, stubFetch } from "../test-support.js"
+import { cleanupTempDirs, jsonResponse, makeTempDir, stubAgentDirEnv, stubFetch } from "../test-support.js"
 import { connectToWorkspace } from "./connect.js"
 
 beforeEach(() => {
@@ -101,6 +101,35 @@ describe("connectToWorkspace", () => {
 		await connectToWorkspace("ws-1", [], { fetch, exec: () => 0 })
 
 		expect(existsSync(join(process.env.KIMCHICTL_HOME ?? "", "ssh_config"))).toBe(false)
+	})
+
+	it("uses the EU control plane for an EU SSO workspace lookup", async () => {
+		vi.stubEnv("KIMCHI_API_KEY", undefined)
+		const dir = makeTempDir()
+		stubAgentDirEnv(dir)
+		writeFileSync(
+			join(dir, "auth.json"),
+			JSON.stringify({
+				"kimchi-dev": {
+					type: "oauth",
+					access: "sso-token",
+					refresh: "refresh-token",
+					expires: Date.now() + 3_600_000,
+					region: "eu",
+					tokenUrl: "https://identity.example.test/token",
+					clientId: "client-id",
+					orgId: "org-eu",
+				},
+			}),
+		)
+		const { fetch, calls } = makeFetch()
+
+		const code = await connectToWorkspace("ws-1.remote.eu-1.kimchi.dev", [], { fetch, exec: () => 0 })
+
+		expect(code).toBe(0)
+		expect(calls[0]?.startsWith("https://api.eu.cast.ai/ai-optimizer/v1beta/organizations/org-eu/workspaces?")).toBe(
+			true,
+		)
 	})
 
 	it("resumes a suspended workspace, waits for ACTIVE, then connects", async () => {

@@ -384,6 +384,30 @@ describe("kimchictl workspace list", () => {
 		expect(code).toBe(0)
 	})
 
+	it("uses the EU control plane and SSO organization header", async () => {
+		const calls: Array<{ url: string; method: string; headers: Headers }> = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "POST") {
+				return jsonResponse({ organizationId: "org-eu", userId: "user-eu" })
+			}
+			return jsonResponse({ items: [wsJson()] })
+		})
+
+		const { code } = await run(["list"], fetch, {}, { ...oauthEntry("org-eu"), region: "eu" })
+
+		expect(code).toBe(0)
+		expect(calls).toHaveLength(2)
+		expect(calls[0]?.url).toBe("https://api.eu.cast.ai/ai-optimizer/v1beta/workspace-tokens:verifyKey")
+		expect(calls[0]?.headers.get("Authorization")).toBe("Bearer sso-token")
+		expect(calls[0]?.headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
+		expect(
+			calls[1]?.url.startsWith("https://api.eu.cast.ai/ai-optimizer/v1beta/organizations/org-eu/workspaces?"),
+		).toBe(true)
+		expect(new URL(calls[1]?.url ?? "").searchParams.get("creatorId")).toBe("user-eu")
+	})
+
 	it.each([
 		{
 			name: "preserves the selected SSO org when verifyKey reports a different org",
@@ -934,5 +958,160 @@ describe("kimchictl workspace delete", () => {
 
 		expect(code).toBe(1)
 		expect(errors.some((l) => l.includes("--force"))).toBe(true)
+	})
+})
+
+// ---------------------------------------------------------------- regional routing
+
+describe("kimchictl workspace EU control-plane routing", () => {
+	const workspaceId = "11111111-2222-3333-4444-555555555555"
+	const authEntry = { ...oauthEntry("org-eu"), region: "eu" }
+
+	interface EuCall {
+		url: string
+		method: string
+		headers: Headers
+	}
+
+	function expectEuUrls(calls: EuCall[]): void {
+		expect(calls.length).toBeGreaterThan(0)
+		for (const call of calls) {
+			expect(new URL(call.url).origin).toBe("https://api.eu.cast.ai")
+		}
+	}
+
+	function expectEuOrg(calls: EuCall[]): void {
+		for (const call of calls) {
+			expect(call.headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
+		}
+	}
+
+	it("keeps the create request and ACTIVE poll in the credential's region and org", async () => {
+		const calls: EuCall[] = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "POST" && url.endsWith("/workspaces")) {
+				return jsonResponse(wsJson({ status: "INITIALIZING" }))
+			}
+			if (method === "GET" && url.endsWith(`/workspaces/${workspaceId}`)) {
+				return jsonResponse(wsJson())
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(
+			["create"],
+			fetch,
+			{
+				sleep: async () => {},
+				stderr: () => {},
+			},
+			authEntry,
+		)
+
+		expect(code).toBe(0)
+		expect(calls.map((call) => call.method)).toEqual(["POST", "GET"])
+		expectEuUrls(calls)
+		expectEuOrg(calls)
+	})
+
+	it.each([
+		{
+			name: "get",
+			args: ["get", workspaceId],
+			status: "ACTIVE",
+			methods: ["GET"],
+		},
+		{
+			name: "delete",
+			args: ["delete", "--force", workspaceId],
+			status: "ACTIVE",
+			methods: ["GET", "DELETE"],
+		},
+		{
+			name: "suspend",
+			args: ["suspend", workspaceId],
+			status: "ACTIVE",
+			methods: ["GET", "POST"],
+		},
+		{
+			name: "resume without waiting",
+			args: ["resume", "--no-wait", workspaceId],
+			status: "SUSPENDED",
+			methods: ["GET", "POST"],
+		},
+	])("routes $name through the EU control plane and SSO org", async ({ args, status, methods }) => {
+		const calls: EuCall[] = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "GET" && url.endsWith(`/workspaces/${workspaceId}`)) {
+				return jsonResponse(wsJson({ status }))
+			}
+			if (method === "DELETE" || method === "POST") return jsonResponse({})
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(args, fetch, {}, authEntry)
+
+		expect(code).toBe(0)
+		expect(calls.map((call) => call.method)).toEqual(methods)
+		expectEuUrls(calls)
+		expectEuOrg(calls)
+	})
+
+	it("keeps resume resolution, lifecycle, and ACTIVE polling in EU", async () => {
+		const calls: EuCall[] = []
+		let workspaceGet = 0
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "GET" && url.endsWith(`/workspaces/${workspaceId}`)) {
+				workspaceGet += 1
+				return jsonResponse(wsJson({ status: workspaceGet === 1 ? "SUSPENDED" : "ACTIVE" }))
+			}
+			if (method === "POST" && url.endsWith(`/${workspaceId}:resume`)) return jsonResponse({})
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code, lines } = await run(
+			["resume", workspaceId],
+			fetch,
+			{
+				sleep: async () => {},
+				stderr: () => {},
+			},
+			authEntry,
+		)
+
+		expect(code).toBe(0)
+		expect(lines).toEqual(["✓ resuming bright-oak-otter", "✓ bright-oak-otter is active"])
+		expect(calls.map((call) => call.method)).toEqual(["GET", "POST", "GET"])
+		expectEuUrls(calls)
+		expectEuOrg(calls)
+	})
+
+	it("uses EU for verifyKey and suspend when the SSO credential has no stored org", async () => {
+		const calls: EuCall[] = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-eu" })
+			}
+			if (method === "GET" && url.endsWith(`/workspaces/${workspaceId}`)) return jsonResponse(wsJson())
+			if (method === "POST" && url.endsWith(`/${workspaceId}:suspend`)) return jsonResponse({})
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(["suspend", workspaceId], fetch, {}, { ...oauthEntry(), region: "eu" })
+
+		expect(code).toBe(0)
+		expect(calls.map((call) => call.method)).toEqual(["POST", "GET", "POST", "POST"])
+		expectEuUrls(calls)
+		expect(calls[0]?.url).toContain("workspace-tokens:verifyKey")
+		expect(calls[2]?.url).toContain("workspace-tokens:verifyKey")
+		expectEuOrg(calls.filter((call) => !call.url.endsWith("workspace-tokens:verifyKey")))
 	})
 })

@@ -1,9 +1,13 @@
 import type { ApiOptions } from "./types.js"
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "./types.js"
 
-/** Control-plane base URL: option → KIMCHI_REMOTE_ENDPOINT → https://app.kimchi.dev/api. */
+/** Control-plane base URL: option → KIMCHI_REMOTE_ENDPOINT → the credential region's API. */
 export function resolveEndpoint(options?: ApiOptions): string {
-	return options?.endpoint ?? process.env.KIMCHI_REMOTE_ENDPOINT ?? "https://app.kimchi.dev/api"
+	return (
+		options?.endpoint ??
+		process.env.KIMCHI_REMOTE_ENDPOINT ??
+		(options?.region === "eu" ? "https://api.eu.cast.ai" : "https://app.kimchi.dev/api")
+	)
 }
 
 /**

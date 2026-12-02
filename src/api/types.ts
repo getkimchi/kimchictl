@@ -1,3 +1,5 @@
+import type { SsoRegionId } from "../auth/oauth-config.js"
+
 /**
  * Control-plane client types — mirror of the harness's
  * kimchi-dev:src/sandbox/cloud types (trimmed to what kimchictl v1 needs).
@@ -40,9 +42,11 @@ export interface ApiOptions {
 	 * Override the cloud API endpoint. Resolution order:
 	 *   1. this option
 	 *   2. KIMCHI_REMOTE_ENDPOINT env var
-	 *   3. production default https://app.kimchi.dev/api
+	 *   3. the credential region's production control plane
 	 */
 	endpoint?: string
+	/** SSO region used for the default control plane; default "us". */
+	region?: SsoRegionId
 	/** CAST AI organization id — sent as `X-CastAi-Organization-Id` on every request
 	 * when present (org-scoped SSO credentials). */
 	organizationId?: string

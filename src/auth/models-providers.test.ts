@@ -27,6 +27,18 @@ describe("fetchKimchiProviderIds", () => {
 		expect(requested).toEqual(["https://llm.kimchi.dev/v1/models/metadata?include_in_cli=true"])
 	})
 
+	it("uses the EU endpoint for EU SSO", async () => {
+		const requested: string[] = []
+		const fetch = stubFetch(async (url) => {
+			requested.push(url)
+			return jsonResponse({ models: [] })
+		})
+
+		await fetchKimchiProviderIds("sso-token", { fetch, region: "eu" })
+
+		expect(requested).toEqual(["https://llm.eu.kimchi.dev/v1/models/metadata?include_in_cli=true"])
+	})
+
 	it("yields only kimchi-dev when every model is ai-enabler", async () => {
 		const fetch = stubFetch(async () => jsonResponse({ models: [{ slug: "m1", provider: "ai-enabler" }] }))
 		expect(await fetchKimchiProviderIds("key", { fetch })).toEqual(["kimchi-dev"])
@@ -51,7 +63,7 @@ describe("fetchKimchiProviderIds", () => {
 			return jsonResponse({ models: [] })
 		})
 
-		await fetchKimchiProviderIds("key", { fetch })
+		await fetchKimchiProviderIds("key", { fetch, region: "eu" })
 
 		expect(requested).toEqual(["https://llm.internal.example/v1/models/metadata?include_in_cli=true"])
 	})

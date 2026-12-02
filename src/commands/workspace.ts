@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { verifyApiKey } from "../api/keys.js"
+import { apiOptionsForCredential } from "../api/options.js"
 import { resolveWorkspace } from "../api/resolver.js"
 import { formatAge, formatBytes, formatMillicores } from "../api/resources.js"
 import { resumeWorkspace, suspendWorkspace } from "../api/tokens.js"
-import { RemoteNetworkError } from "../api/types.js"
+import { type ApiOptions, RemoteNetworkError } from "../api/types.js"
 import { waitForWorkspaceActive } from "../api/wait.js"
 import {
 	type CreateWorkspaceSpec,
@@ -220,15 +221,16 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 			}
 		: undefined
 
-	const { bearer: key, organizationId } = await resolveCredential(deps.env)
+	const credential = await resolveCredential(deps.env)
+	const key = credential.bearer
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
 
 	const created = await createWorkspace(key, {
-		organizationId,
+		...apiOptions,
 		description: desc,
 		templateName,
 		templateId,
 		spec,
-		fetch: deps.fetch,
 	})
 	// Success-path info goes to stdout (terminals that color stderr red made
 	// this look like an error); only warnings and the transient progress
@@ -238,7 +240,7 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 	let current = created
 	if (!values["no-wait"]) {
 		// kap's create poll: 2s cadence, deadline, progress on stderr.
-		current = await waitForActiveWithTicks(key, created.id, deps, timeoutSeconds * 1000)
+		current = await waitForActiveWithTicks(key, created.id, deps, timeoutSeconds * 1000, apiOptions)
 		if (current.status !== "active") {
 			console.error(`  ⚠ workspace still initializing — check with: kimchictl workspace get ${created.alias}`)
 		}
@@ -292,6 +294,7 @@ Options:
 	}
 
 	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
 	let organizationId = credential.organizationId
 	let creatorId: string | undefined
 	// Own-workspaces-only is the default (kap `ws ls` parity): the creatorId
@@ -299,7 +302,7 @@ Options:
 	// so when the control plane withholds the user id we fail rather than
 	// silently degrade to an unfiltered list.
 	if (!values.all) {
-		const verified = await verifyApiKey(credential.bearer, { fetch: deps.fetch })
+		const verified = await verifyApiKey(credential.bearer, apiOptions)
 		// Only SSO carries an explicit org choice; an empty persisted choice is absent.
 		organizationId =
 			credential.source === "auth-json-oauth"
@@ -312,7 +315,11 @@ Options:
 		}
 		creatorId = verified.userId
 	}
-	const workspaces = await listWorkspaces(credential.bearer, { fetch: deps.fetch, organizationId, creatorId })
+	const workspaces = await listWorkspaces(credential.bearer, {
+		...apiOptions,
+		organizationId,
+		creatorId,
+	})
 
 	if (values.output === "json") {
 		console.log(JSON.stringify(workspaces.map(serializeWorkspace), null, 2))
@@ -359,9 +366,13 @@ Options:
 		)
 	}
 
-	const { bearer: key, organizationId } = await resolveCredential(deps.env)
+	const credential = await resolveCredential(deps.env)
 	// Accepts a UUID, full alias, or alias prefix (see api/resolver.ts).
-	const workspace = await resolveWorkspace(key, positionals[0] ?? "", { fetch: deps.fetch, organizationId })
+	const workspace = await resolveWorkspace(
+		credential.bearer,
+		positionals[0] ?? "",
+		apiOptionsForCredential(credential, { fetch: deps.fetch }),
+	)
 
 	if (values.output === "json") {
 		console.log(JSON.stringify(serializeWorkspace(workspace), null, 2))
@@ -394,10 +405,11 @@ Options:
 	}
 	const ref = positionals[0] ?? ""
 
-	const { bearer: key, organizationId } = await resolveCredential(deps.env)
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
 	// Resolve before prompting so the confirmation names the real target and
 	// typos fail fast instead of after the user answered the prompt.
-	const workspace = await resolveWorkspace(key, ref, { fetch: deps.fetch, organizationId })
+	const workspace = await resolveWorkspace(credential.bearer, ref, apiOptions)
 
 	if (!values.force) {
 		const interactive = deps.interactive ?? isInteractive()
@@ -413,7 +425,7 @@ Options:
 		}
 	}
 
-	await deleteWorkspace(key, workspace.id, { fetch: deps.fetch, organizationId })
+	await deleteWorkspace(credential.bearer, workspace.id, apiOptions)
 	console.log(`✓ deleted ${workspace.alias}`)
 	return 0
 }
@@ -436,9 +448,13 @@ Options:
 		throw new UsageError("kimchictl workspace suspend: expected exactly one workspace name")
 	}
 
-	const { bearer: key, organizationId } = await resolveCredential(deps.env)
-	const workspace = await resolveWorkspace(key, positionals[0] ?? "", { fetch: deps.fetch, organizationId })
-	await suspendWorkspace(key, workspace.id, { fetch: deps.fetch, orgId: await resolveOrgId(key, organizationId, deps) })
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const workspace = await resolveWorkspace(credential.bearer, positionals[0] ?? "", apiOptions)
+	await suspendWorkspace(credential.bearer, workspace.id, {
+		...apiOptions,
+		orgId: await resolveOrgId(credential.bearer, apiOptions),
+	})
 	console.log(`✓ suspending ${workspace.alias}`)
 	return 0
 }
@@ -465,13 +481,23 @@ Options:
 	}
 	const timeoutSeconds = parseTimeoutSeconds(values.timeout, "workspace resume")
 
-	const { bearer: key, organizationId } = await resolveCredential(deps.env)
-	const workspace = await resolveWorkspace(key, positionals[0] ?? "", { fetch: deps.fetch, organizationId })
-	await resumeWorkspace(key, workspace.id, { fetch: deps.fetch, orgId: await resolveOrgId(key, organizationId, deps) })
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const workspace = await resolveWorkspace(credential.bearer, positionals[0] ?? "", apiOptions)
+	await resumeWorkspace(credential.bearer, workspace.id, {
+		...apiOptions,
+		orgId: await resolveOrgId(credential.bearer, apiOptions),
+	})
 	console.log(`✓ resuming ${workspace.alias}`)
 
 	if (!values["no-wait"]) {
-		const current = await waitForActiveWithTicks(key, workspace.id, deps, timeoutSeconds * 1000)
+		const current = await waitForActiveWithTicks(
+			credential.bearer,
+			workspace.id,
+			deps,
+			timeoutSeconds * 1000,
+			apiOptions,
+		)
 		if (current.status === "active") {
 			console.log(`✓ ${workspace.alias} is active`)
 		} else {
@@ -489,8 +515,8 @@ Options:
 // ---------------------------------------------------------------- shared
 
 /** Suspend/resume URLs embed the org id — resolve it when the credential didn't carry one. */
-async function resolveOrgId(key: string, organizationId: string | undefined, deps: WorkspaceDeps): Promise<string> {
-	return organizationId ?? (await verifyApiKey(key, { fetch: deps.fetch })).organizationId
+async function resolveOrgId(key: string, options: ApiOptions): Promise<string> {
+	return options.organizationId ?? (await verifyApiKey(key, options)).organizationId
 }
 
 /**
@@ -504,12 +530,13 @@ async function waitForActiveWithTicks(
 	workspaceId: string,
 	deps: WorkspaceDeps,
 	timeoutMs: number,
+	apiOptions: ApiOptions,
 ): Promise<Workspace> {
 	const write = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk))
 	const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
 	let ticked = false
 	const current = await waitForWorkspaceActive(key, workspaceId, {
-		fetch: deps.fetch,
+		...apiOptions,
 		timeoutMs,
 		sleep,
 		onTick: (elapsedSeconds) => {

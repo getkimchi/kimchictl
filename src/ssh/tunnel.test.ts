@@ -63,6 +63,28 @@ describe("resolveTunnel", () => {
 		expect(JSON.parse(String(exchange?.init?.body))).toEqual({ workspaceId: UUID })
 	})
 
+	it("uses the EU control plane for workspace lookup and token exchange", async () => {
+		const calls: Call[] = []
+		const fetch = stubFetch(async (url, init) => {
+			calls.push({ url, init })
+			if (url.includes("?page.limit=")) return jsonResponse({ items: [WS_JSON] })
+			if (url.endsWith("/workspace-tokens:exchange")) return jsonResponse({ token: "ws-jwt-1" })
+			throw new Error(`unexpected request: ${url}`)
+		})
+
+		await resolveTunnel("sso-token", "ws-1.remote.eu-1.kimchi.dev", {
+			fetch,
+			organizationId: "org-eu",
+			region: "eu",
+		})
+
+		expect(
+			calls[0]?.url.startsWith("https://api.eu.cast.ai/ai-optimizer/v1beta/organizations/org-eu/workspaces?"),
+		).toBe(true)
+		expect(calls[1]?.url).toBe("https://api.eu.cast.ai/ai-optimizer/v1beta/workspace-tokens:exchange")
+		expect(new Headers(calls[1]?.init?.headers).get("X-CastAi-Organization-Id")).toBe("org-eu")
+	})
+
 	it("goes straight to GET for a UUID ref", async () => {
 		const fetch = stubFetch(async (url) => {
 			if (url.endsWith("/workspace-tokens:verifyKey")) return jsonResponse({ organizationId: "org-1" })

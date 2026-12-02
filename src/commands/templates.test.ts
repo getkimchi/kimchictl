@@ -14,11 +14,31 @@ import { runTemplates, type TemplatesDeps } from "./templates.js"
 
 const guardedTemplates = guardCommand(runTemplates)
 
+let agentDir: string
+
 beforeEach(() => {
-	const dir = makeTempDir()
-	stubAgentDirEnv(dir)
-	writeFileSync(join(dir, "auth.json"), JSON.stringify({ "kimchi-dev": { type: "api_key", key: "key-1" } }))
+	agentDir = makeTempDir()
+	stubAgentDirEnv(agentDir)
+	writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "kimchi-dev": { type: "api_key", key: "key-1" } }))
 })
+
+function useEuAuth(): void {
+	writeFileSync(
+		join(agentDir, "auth.json"),
+		JSON.stringify({
+			"kimchi-dev": {
+				type: "oauth",
+				access: "sso-token",
+				refresh: "refresh-token",
+				expires: Date.now() + 3_600_000,
+				region: "eu",
+				tokenUrl: "https://identity.example.test/token",
+				clientId: "client-id",
+				orgId: "org-eu",
+			},
+		}),
+	)
+}
 
 afterEach(() => {
 	cleanupTempDirs()
@@ -122,5 +142,38 @@ describe("kimchictl templates (top-level)", () => {
 	it("rejects unknown verbs and bad output", async () => {
 		expect((await run(["frobnicate"], templateFetch([]))).code).toBe(2)
 		expect((await run(["list", "--output", "yaml"], templateFetch([]))).code).toBe(2)
+	})
+})
+
+describe("kimchictl templates EU control-plane routing", () => {
+	it.each([
+		{ name: "list", args: ["list"], method: "GET" },
+		{ name: "get by name", args: ["get", "rust"], method: "GET" },
+		{ name: "get by UUID", args: ["get", TEMPLATE_JSON.id], method: "GET" },
+		{ name: "create", args: ["create", "--name", "rust"], method: "POST" },
+	])("routes $name through the EU control plane and SSO org", async ({ args, method: expectedMethod }) => {
+		useEuAuth()
+		const calls: Array<{ url: string; method: string; headers: Headers }> = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, method, headers: new Headers(init?.headers) })
+			if (method === "GET" && url.includes("workspace-templates?")) {
+				return jsonResponse({ items: [TEMPLATE_JSON] })
+			}
+			if (method === "GET" && url.endsWith(`/workspace-templates/${TEMPLATE_JSON.id}`)) {
+				return jsonResponse(TEMPLATE_JSON)
+			}
+			if (method === "POST" && url.endsWith("/workspace-templates")) return jsonResponse(TEMPLATE_JSON)
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(args, fetch)
+
+		expect(code).toBe(0)
+		expect(calls).toHaveLength(1)
+		expect(calls[0]?.method).toBe(expectedMethod)
+		expect(new URL(calls[0]?.url ?? "").origin).toBe("https://api.eu.cast.ai")
+		expect(calls[0]?.headers.get("Authorization")).toBe("Bearer sso-token")
+		expect(calls[0]?.headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
 	})
 })

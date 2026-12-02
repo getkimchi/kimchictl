@@ -1,4 +1,5 @@
 import { verifyApiKey } from "../api/keys.js"
+import { apiOptionsForCredential } from "../api/options.js"
 import { resolveCredential } from "../auth/resolve.js"
 import { bridgeStdioToWebSocket } from "../ssh/bridge.js"
 import {
@@ -124,9 +125,10 @@ Options:
 	}
 
 	const env = deps.env ?? process.env
-	const { bearer: key, organizationId } = await resolveCredential(env)
-	await verifyApiKey(key, { fetch: deps.fetch })
-	const creds = await resolveTunnel(key, host, { port, fetch: deps.fetch, organizationId })
+	const credential = await resolveCredential(env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	await verifyApiKey(credential.bearer, apiOptions)
+	const creds = await resolveTunnel(credential.bearer, host, { ...apiOptions, port })
 	try {
 		await bridgeStdioToWebSocket({ wsUrl: creds.wsUrl, token: creds.token })
 	} catch {

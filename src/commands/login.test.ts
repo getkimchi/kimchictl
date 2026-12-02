@@ -221,6 +221,28 @@ describe("kimchictl login --sso", () => {
 		expect(models.providers["kimchi-dev"].headers["X-CastAi-Organization-Id"]).toBe("org-beta")
 	})
 
+	it("uses the selected EU region for model discovery", async () => {
+		const dir = makeTempDir()
+		stubAgentDirEnv(dir)
+		captureConsole()
+		const requested: string[] = []
+		const fetch = stubFetch(async (url) => {
+			requested.push(url)
+			return jsonResponse({ models: [] })
+		})
+		const euCredential = { ...ssoCredential, region: "eu" }
+
+		const code = await runLogin(["--sso", "--region", "eu"], {
+			fetch,
+			loginSso: async () => euCredential,
+		})
+
+		expect(code).toBe(0)
+		expect(requested).toEqual(["https://llm.eu.kimchi.dev/v1/models/metadata?include_in_cli=true"])
+		const auth = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8"))
+		expect(auth["kimchi-dev"]).toEqual(euCredential)
+	})
+
 	it("fails with guidance when the SSO flow errors", async () => {
 		const dir = makeTempDir()
 		stubAgentDirEnv(dir)

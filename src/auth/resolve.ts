@@ -1,5 +1,6 @@
 import { readAuthJson, readSavedApiKey, readSharedOAuthCredential, syncSharedOAuth } from "./auth-file.js"
 import { isInvalidGrantError, needsRefresh, refreshCredential, type SsoCredential } from "./oauth.js"
+import { isSsoRegionId, type SsoRegionId } from "./oauth-config.js"
 import { resolveAuthJsonPath } from "./paths.js"
 
 export type ApiKeySource = "environment" | "auth-json" | "auth-json-oauth"
@@ -58,6 +59,8 @@ export interface ResolvedCredential {
 	bearer: string
 	/** CAST AI organization id, when the credential is org-scoped (SSO). */
 	organizationId?: string
+	/** SSO region used to select the regional control plane. */
+	region?: SsoRegionId
 	/** The stored SSO credential, when the slot is the OAuth one. */
 	sso?: SsoCredential
 	source: ApiKeySource
@@ -106,6 +109,7 @@ export async function resolveCredential(env: NodeJS.ProcessEnv = process.env): P
 	return {
 		bearer: credential.access,
 		organizationId: credential.orgId,
+		region: isSsoRegionId(credential.region) ? credential.region : "us",
 		sso: credential,
 		source: "auth-json-oauth",
 	}
