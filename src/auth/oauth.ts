@@ -70,6 +70,44 @@ export interface SsoCredential {
 	orgName?: string
 }
 
+/** Numeric JWT `exp` converted to milliseconds, for scheduling only. This
+ * performs no token validation: openid-client validates tokens on issuance
+ * and the control plane remains the bearer-validation authority. */
+function numericBearerExpiryMs(bearer: string): number | undefined {
+	const segments = bearer.split(".")
+	if (segments.length !== 3 || !segments[0] || !segments[1]) return undefined
+	let payload: unknown
+	try {
+		payload = JSON.parse(Buffer.from(segments[1], "base64url").toString("utf8"))
+	} catch {
+		return undefined
+	}
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined
+	const exp = (payload as { exp?: unknown }).exp
+	if (typeof exp !== "number" || !Number.isFinite(exp)) return undefined
+	return exp * 1000
+}
+
+/** Before the safety margin: the response lifetime is the upper bound, while
+ * a selected ID-token JWT may expire earlier. Raw-access-token mode always
+ * uses the response lifetime; opaque ID tokens fall back to it. */
+function effectiveBearerExpiryMs(input: { responseExpiryMs: number; bearer: string; useIdToken: boolean }): number {
+	if (!input.useIdToken) return input.responseExpiryMs
+	const bearerExpiryMs = numericBearerExpiryMs(input.bearer)
+	if (bearerExpiryMs === undefined) return input.responseExpiryMs
+	return Math.min(input.responseExpiryMs, bearerExpiryMs)
+}
+
+/** Re-derive persisted schedules too: older versions could store a 24h
+ * access-token expiry while sending a 10h ID token. Never extend the stored
+ * response-derived schedule when repairing that legacy shape. */
+function effectiveStoredOAuthExpiryMs(credential: Pick<SsoCredential, "access" | "expires" | "useIdToken">): number {
+	if (!credential.useIdToken) return credential.expires
+	const bearerExpiryMs = numericBearerExpiryMs(credential.access)
+	if (bearerExpiryMs === undefined) return credential.expires
+	return Math.min(credential.expires, bearerExpiryMs - EXPIRY_MARGIN_MS)
+}
+
 /** Fields the token-endpoint response contributes, mapped onto the extras
  * the shared credential carries for later refreshes. */
 function credentialFromTokenResponse(
@@ -100,11 +138,26 @@ function credentialFromTokenResponse(
 	const orgId = previous?.orgId
 	const orgName = previous?.orgName
 
+	// `access` is what requests send; which token carries it is decided by
+	// the useIdToken config (default: ID token as the gateway bearer).
+	const bearer = config.useIdToken ? idToken : accessToken
+	if (!bearer) {
+		throw new Error(
+			"CAST AI sign-in did not return an ID token (set KIMCHI_OAUTH_USE_ID_TOKEN=0 to use the access token)",
+		)
+	}
+
+	const responseExpiryMs = Date.now() + token.expires_in * 1000
 	const credential: SsoCredential = {
 		type: "oauth",
-		access: "",
+		access: bearer,
 		refresh,
-		expires: Date.now() + token.expires_in * 1000 - EXPIRY_MARGIN_MS,
+		expires:
+			effectiveBearerExpiryMs({
+				responseExpiryMs,
+				bearer,
+				useIdToken: config.useIdToken,
+			}) - EXPIRY_MARGIN_MS,
 		region: config.region,
 		tokenUrl: config.tokenUrl,
 		clientId: config.clientId,
@@ -115,16 +168,6 @@ function credentialFromTokenResponse(
 		...(orgName !== undefined ? { orgName } : {}),
 	}
 	if (config.audience) credential.audience = config.audience
-
-	// `access` is what requests send; which token carries it is decided by
-	// the useIdToken config (default: ID token as the gateway bearer).
-	const bearer = config.useIdToken ? idToken : accessToken
-	if (!bearer) {
-		throw new Error(
-			"CAST AI sign-in did not return an ID token (set KIMCHI_OAUTH_USE_ID_TOKEN=0 to use the access token)",
-		)
-	}
-	credential.access = bearer
 	return credential
 }
 
@@ -404,7 +447,7 @@ async function defaultAsk(question: string): Promise<string> {
 
 /** True when the credential is within the pre-expiry refresh window. */
 export function needsRefresh(credential: SsoCredential, now: number = Date.now()): boolean {
-	return now + REFRESH_WINDOW_MS >= credential.expires
+	return now + REFRESH_WINDOW_MS >= effectiveStoredOAuthExpiryMs(credential)
 }
 
 /**
