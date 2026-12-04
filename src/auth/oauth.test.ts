@@ -36,6 +36,7 @@ interface MockAuthServer {
 	grants: RecordedGrant[]
 	orgRequests: Array<{ authorization: string | null }>
 	setOrganizations: (orgs: Array<{ id: string; name: string }>) => void
+	setTokenLifetimes: (lifetimes: { idTokenSeconds: number; responseSeconds: number }) => void
 	close(): Promise<void>
 }
 
@@ -59,6 +60,8 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 		{ id: "org-alpha", name: "Alpha Org" },
 		{ id: "org-beta", name: "Beta Org" },
 	]
+	let idTokenSeconds = 3600
+	let responseSeconds = 3600
 
 	const server: Server = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1")
@@ -122,7 +125,7 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 						access_token: "mock-access-token-1",
 						id_token: idToken,
 						refresh_token: "mock-refresh-token-1",
-						expires_in: 3600,
+						expires_in: responseSeconds,
 						token_type: "Bearer",
 					}),
 				)
@@ -147,7 +150,7 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 			aud: "mock-client-id",
 			sub: "auth0|mock-user",
 			iat: now,
-			exp: now + 3600,
+			exp: now + idTokenSeconds,
 		}
 		const encode = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url")
 		const signingInput = `${encode(header)}.${encode(payload)}`
@@ -163,6 +166,10 @@ async function startMockAuthServer(): Promise<MockAuthServer> {
 		orgRequests,
 		setOrganizations: (orgs) => {
 			organizations.splice(0, organizations.length, ...orgs)
+		},
+		setTokenLifetimes: (lifetimes) => {
+			idTokenSeconds = lifetimes.idTokenSeconds
+			responseSeconds = lifetimes.responseSeconds
 		},
 		close: () =>
 			new Promise<void>((done) => {
@@ -385,5 +392,121 @@ describe("refreshCredential", () => {
 		} finally {
 			await mock.close()
 		}
+	})
+
+	it("schedules refresh from the selected 10h ID token instead of the 24h response lifetime", async () => {
+		const mock = await startMockAuthServer()
+		try {
+			mock.setTokenLifetimes({ idTokenSeconds: 10 * 3600, responseSeconds: 24 * 3600 })
+			const stored: SsoCredential = {
+				type: "oauth",
+				access: "old-id-token",
+				refresh: "mock-refresh-token-1",
+				expires: Date.now() - 1000,
+				region: "us",
+				tokenUrl: mock.tokenUrl,
+				clientId: "mock-client-id",
+				useIdToken: true,
+			}
+
+			const next = await refreshCredential(stored)
+			const idPayload = JSON.parse(Buffer.from(next.access.split(".")[1] ?? "", "base64url").toString("utf8")) as {
+				exp: number
+			}
+			const responseLifetimeExpiry = Date.now() + 24 * 3600_000 - 60_000
+			expect(next.expires).toBe(idPayload.exp * 1000 - 60_000)
+			expect(next.expires).toBeLessThan(responseLifetimeExpiry - 13 * 3600_000)
+			expect(needsRefresh(next)).toBe(false)
+		} finally {
+			await mock.close()
+		}
+	})
+
+	it("keeps the response lifetime when the selected ID token expires later", async () => {
+		const mock = await startMockAuthServer()
+		try {
+			mock.setTokenLifetimes({ idTokenSeconds: 24 * 3600, responseSeconds: 10 * 3600 })
+			const stored: SsoCredential = {
+				type: "oauth",
+				access: "old-id-token",
+				refresh: "mock-refresh-token-1",
+				expires: Date.now() - 1000,
+				region: "us",
+				tokenUrl: mock.tokenUrl,
+				clientId: "mock-client-id",
+				useIdToken: true,
+			}
+
+			const before = Date.now()
+			const next = await refreshCredential(stored)
+			const after = Date.now()
+			const idPayload = JSON.parse(Buffer.from(next.access.split(".")[1] ?? "", "base64url").toString("utf8")) as {
+				exp: number
+			}
+			expect(idPayload.exp * 1000).toBeGreaterThan(next.expires)
+			expect(next.expires).toBeGreaterThanOrEqual(before + 10 * 3600_000 - 60_000)
+			expect(next.expires).toBeLessThanOrEqual(after + 10 * 3600_000 - 60_000)
+		} finally {
+			await mock.close()
+		}
+	})
+})
+
+describe("needsRefresh legacy bearer schedules", () => {
+	const now = 1_800_000_000_000
+	const storedSchedule = now + 24 * 3600_000
+	const base: SsoCredential = {
+		type: "oauth",
+		access: "opaque-id-token",
+		refresh: "refresh-token",
+		expires: storedSchedule,
+		region: "us",
+		tokenUrl: "https://login.kimchi.dev/oauth/token",
+		clientId: "client-id",
+		useIdToken: true,
+	}
+
+	function jwtFromPayloadJson(payloadJson: string): string {
+		const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url")
+		const payload = Buffer.from(payloadJson).toString("base64url")
+		return `${header}.${payload}.fixture-signature`
+	}
+
+	function jwtWithExp(expMs: number): string {
+		return jwtFromPayloadJson(JSON.stringify({ exp: expMs / 1000 }))
+	}
+
+	it("narrows a legacy response-derived schedule to the selected ID-token bearer", () => {
+		const credential = { ...base, access: jwtWithExp(now + 60_000) }
+		expect(needsRefresh(credential, now)).toBe(true)
+		expect(needsRefresh({ ...credential, access: jwtWithExp(now + 3600_000) }, now)).toBe(false)
+	})
+
+	it("falls back to the stored schedule for opaque tokens and raw-access-token mode", () => {
+		expect(needsRefresh(base, now)).toBe(false)
+		expect(needsRefresh({ ...base, access: jwtWithExp(now + 60_000), useIdToken: false }, now)).toBe(false)
+	})
+
+	it("falls back to the stored schedule for malformed or unusable JWT expiry metadata", () => {
+		const bearers = [
+			jwtFromPayloadJson("{}"),
+			jwtFromPayloadJson('{"exp":"3600"}'),
+			jwtFromPayloadJson('{"exp":null}'),
+			jwtFromPayloadJson('{"exp":1e999}'),
+			jwtFromPayloadJson('{"exp":-1e999}'),
+			"not-a-jwt",
+			"a.b",
+			`h.${Buffer.from("not json").toString("base64url")}.s`,
+		]
+		for (const access of bearers) {
+			const credential = { ...base, access }
+			expect(needsRefresh(credential, now)).toBe(false)
+			expect(needsRefresh({ ...credential, expires: now + 60_000 }, now)).toBe(true)
+		}
+	})
+
+	it("never extends a stored schedule when the selected ID token expires later", () => {
+		const credential = { ...base, access: jwtWithExp(now + 24 * 3600_000), expires: now + 60_000 }
+		expect(needsRefresh(credential, now)).toBe(true)
 	})
 })

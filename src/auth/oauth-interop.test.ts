@@ -206,6 +206,40 @@ describe("resolveCredential / resolveApiKey OAuth tier", () => {
 		refreshSpy.mockRestore()
 	})
 
+	it("refreshes a legacy response schedule when its selected ID-token bearer is near expiry", async () => {
+		const dir = makeTempDir()
+		const env = stubEnv(dir)
+		const authPath = resolveAuthJsonPath(env)
+		const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url")
+		const payload = Buffer.from(JSON.stringify({ exp: (Date.now() + 60_000) / 1000 })).toString("base64url")
+		const legacyBearer = `${header}.${payload}.fixture-signature`
+		const legacy: SsoCredential = {
+			...ssoCredential,
+			access: legacyBearer,
+			idToken: legacyBearer,
+			expires: Date.now() + 24 * 3600_000,
+		}
+		await syncSharedOAuth(authPath, legacy, ["kimchi-dev/openai"])
+
+		const refreshed: SsoCredential = {
+			...ssoCredential,
+			access: "fresh-id-token",
+			idToken: "fresh-id-token",
+			expires: Date.now() + 10 * 3600_000,
+		}
+		const oauthModule = await import("./oauth.js")
+		const refreshSpy = vi.spyOn(oauthModule, "refreshCredential").mockResolvedValue(refreshed)
+
+		const credential = await resolveCredential(env)
+		expect(refreshSpy).toHaveBeenCalledTimes(1)
+		expect(credential.bearer).toBe("fresh-id-token")
+		const stored = JSON.parse(readFileSync(authPath, "utf-8"))
+		expect(stored["kimchi-dev"]).toEqual(refreshed)
+		expect(stored["kimchi-dev/openai"]).toEqual(refreshed)
+
+		refreshSpy.mockRestore()
+	})
+
 	it("surfaces a dead refresh token as RefreshRequiredError and keeps the file intact", async () => {
 		const dir = makeTempDir()
 		const env = stubEnv(dir)
