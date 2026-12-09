@@ -40,7 +40,7 @@ export async function runForwardSession(
 ): Promise<number> {
 	const args = buildOpenSshArgs(host, specs)
 	const spawnSsh = deps.spawn ?? defaultSpawn
-	const onSignal = deps.onSignal ?? ((signal: ForwardSignal, listener: () => void) => process.once(signal, listener))
+	const onSignal = deps.onSignal ?? ((signal: ForwardSignal, listener: () => void) => process.on(signal, listener))
 	const offSignal = deps.offSignal ?? ((signal: ForwardSignal, listener: () => void) => process.off(signal, listener))
 	const setTimer = deps.setTimer ?? setTimeout
 	const clearTimer = deps.clearTimer ?? clearTimeout

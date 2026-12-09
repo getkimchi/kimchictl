@@ -21,7 +21,7 @@ class FakeChild extends EventEmitter {
 class FakeSignals {
 	private readonly listeners = new Map<string, Set<() => void>>()
 
-	readonly once = (signal: string, listener: () => void): void => {
+	readonly on = (signal: string, listener: () => void): void => {
 		const current = this.listeners.get(signal) ?? new Set<() => void>()
 		current.add(listener)
 		this.listeners.set(signal, current)
@@ -57,7 +57,7 @@ function makeSession() {
 function runSession(session: ReturnType<typeof makeSession>) {
 	return runForwardSession(HOST, SPECS, {
 		spawn: session.spawn,
-		onSignal: session.signals.once,
+		onSignal: session.signals.on,
 		offSignal: session.signals.off,
 		setTimer: session.setTimer,
 		clearTimer: session.clearTimer,
@@ -118,7 +118,7 @@ describe("runForwardSession", () => {
 		await expect(
 			runForwardSession(HOST, SPECS, {
 				spawn: session.spawn,
-				onSignal: session.signals.once,
+				onSignal: session.signals.on,
 				offSignal: session.signals.off,
 			}),
 		).resolves.toBe(1)
@@ -126,11 +126,12 @@ describe("runForwardSession", () => {
 		expect(session.signals.count("SIGINT")).toBe(0)
 	})
 
-	it("stops idempotently on SIGINT and cleans up its timer and listeners", async () => {
+	it("keeps SIGINT handling installed until cleanup and stops idempotently", async () => {
 		const session = makeSession()
 
 		const result = runSession(session)
 		session.signals.emit("SIGINT")
+		expect(session.signals.count("SIGINT")).toBe(1)
 		session.signals.emit("SIGINT")
 
 		expect(session.child.kill).toHaveBeenCalledTimes(1)

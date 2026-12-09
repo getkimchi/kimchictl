@@ -55,25 +55,6 @@ That is all workspace connectivity needs — `ssh <name>.remote.kimchi.dev` (or 
 - Opt out of auto-setup: `export KIMCHICTL_NO_SSH_SETUP=1`
 - The setup is **automatic with notice**, not interactive — it never prompts.
 
-## Local port forwarding
-
-With OpenSSH installed and the application already listening on a workspace port, forward it to your machine:
-
-```sh
-kimchictl forward pensive-brainy-kimchi-c711c6-56d6 18080:3002
-```
-
-The command prints `http://127.0.0.1:18080` and keeps OpenSSH running in the foreground. Press **Ctrl-C** to stop all of its listeners. Pass multiple mappings to share one OpenSSH process, or use a single port when the local and remote ports are the same:
-
-```sh
-kimchictl forward my-workspace 18080:3002 15432:5432
-kimchictl forward my-workspace 3002
-```
-
-Local listeners and workspace destinations are always bound to `127.0.0.1`; the command does not expose a LAN or public endpoint. Ports must be in the range `1-65535`, duplicate local ports are rejected, and an occupied local port fails the whole command instead of selecting another port.
-
-The command does not automatically reconnect. If the SSH session disconnects, rerun it after the workspace and network are available again. Printing a forwarding URL also does not check application health: if the workspace destination port is closed, check the application and its listening port.
-
 ## Commands
 
 ```
