@@ -46,6 +46,14 @@ describe("run dispatcher", () => {
 		expect(logLines).toHaveLength(0)
 	})
 
+	it("exposes the start-only forward command in top-level and command help", async () => {
+		await run([])
+		expect(logLines.some((line) => line.includes("forward"))).toBe(true)
+
+		expect(await run(["forward", "--help"])).toBe(0)
+		expect(logLines.some((line) => line.includes("kimchictl forward <workspace>"))).toBe(true)
+	})
+
 	it("omits hidden commands from help", async () => {
 		await run([])
 		expect(logLines.some((line) => line.includes("version"))).toBe(true)

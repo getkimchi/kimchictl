@@ -43,6 +43,7 @@
 			"workspace": "./dist/commands/workspace.js",
 			"ws": "./dist/commands/workspace.js",
 			"ssh": "./dist/commands/ssh.js",
+			"forward": "./dist/commands/forward.js",
 			"templates": "./dist/commands/templates.js"
 		}
 	},

@@ -5,7 +5,19 @@ import { parseFlags, UsageError } from "./flags.js"
  * plus workspace subverbs; expand on demand rather than building a full spec.
  */
 
-const TOP_LEVEL = ["login", "logout", "whoami", "workspace", "ws", "ssh", "update", "completion", "version", "help"]
+const TOP_LEVEL = [
+	"login",
+	"logout",
+	"whoami",
+	"workspace",
+	"ws",
+	"ssh",
+	"forward",
+	"update",
+	"completion",
+	"version",
+	"help",
+]
 const WORKSPACE_VERBS = [
 	"create",
 	"list",

@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanupTempDirs, jsonResponse, makeTempDir, stubAgentDirEnv, stubFetch } from "../test-support.js"
-import { connectToWorkspace } from "./connect.js"
+import { connectToWorkspace, prepareWorkspaceHost } from "./connect.js"
 
 beforeEach(() => {
 	const home = makeTempDir()
@@ -54,6 +54,14 @@ function makeFetch(options?: { suspendedFirst?: boolean }): { fetch: typeof glob
 	})
 	return { fetch, calls }
 }
+
+describe("prepareWorkspaceHost", () => {
+	it("returns the fully qualified host for an active workspace", async () => {
+		const { fetch } = makeFetch()
+
+		await expect(prepareWorkspaceHost("ws-1", { fetch })).resolves.toBe("ws-1.remote.kimchi.dev")
+	})
+})
 
 describe("connectToWorkspace", () => {
 	it("execs ssh to <alias>.<domain> with the remote command, no resume when ACTIVE", async () => {
