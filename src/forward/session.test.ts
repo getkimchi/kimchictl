@@ -2,9 +2,25 @@ import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { captureConsole } from "../test-support.js"
 import { runForwardSession } from "./session.js"
+import type { ForwardSpec } from "./spec.js"
 
 const HOST = "ws-1.remote.kimchi.dev"
-const SPECS = [{ localPort: 18080, remotePort: 3002 }]
+const SPECS: ForwardSpec[] = [
+	{
+		direction: "local",
+		bindAddress: "127.0.0.1",
+		listenPort: 18080,
+		targetHost: "127.0.0.1",
+		targetPort: 3002,
+	},
+	{
+		direction: "remote",
+		bindAddress: "127.0.0.1",
+		listenPort: 9000,
+		targetHost: "localhost",
+		targetPort: 3000,
+	},
+]
 
 afterEach(() => {
 	vi.restoreAllMocks()
@@ -71,7 +87,15 @@ describe("runForwardSession", () => {
 		const result = runSession(session)
 		expect(session.spawn).toHaveBeenCalledWith(
 			"ssh",
-			expect.arrayContaining(["-N", "-T", "127.0.0.1:18080:127.0.0.1:3002", HOST]),
+			expect.arrayContaining([
+				"-N",
+				"-T",
+				"-L",
+				"127.0.0.1:18080:127.0.0.1:3002",
+				"-R",
+				"127.0.0.1:9000:localhost:3000",
+				HOST,
+			]),
 			{ stdio: "inherit", shell: false },
 		)
 		expect(session.signals.count("SIGINT")).toBe(1)

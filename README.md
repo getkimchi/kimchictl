@@ -71,7 +71,7 @@ kimchictl workspace resume <name> [--no-wait] [--timeout <seconds>]  Wake a susp
 
 kimchictl ssh <name> [command...]     Connect (resumes hibernated workspaces)
 kimchictl ssh setup [--uninstall]     Manage the native SSH integration
-kimchictl forward <workspace> <local>:<remote> [...]  Forward local ports in the foreground
+kimchictl forward <workspace> <local>:<remote> [...]  Forward TCP ports; repeatable -L/-R [bind_address:]port:host:hostport flags support custom addresses and remote listeners
 
 kimchictl update                      Self-update binary installs (brew/npm tell you their path)
 kimchictl completion <bash|zsh|fish>  Print shell completions

@@ -46,9 +46,9 @@ describe("run dispatcher", () => {
 		expect(logLines).toHaveLength(0)
 	})
 
-	it("exposes the start-only forward command in top-level and command help", async () => {
+	it("exposes the bidirectional forward command in top-level and command help", async () => {
 		await run([])
-		expect(logLines.some((line) => line.includes("forward"))).toBe(true)
+		expect(logLines.some((line) => line.includes("Forward TCP ports to and from a workspace over SSH"))).toBe(true)
 
 		expect(await run(["forward", "--help"])).toBe(0)
 		expect(logLines.some((line) => line.includes("kimchictl forward <workspace>"))).toBe(true)
