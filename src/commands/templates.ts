@@ -6,15 +6,20 @@ import {
 	AmbiguousTemplateError,
 	type CreateTemplateInput,
 	createWorkspaceTemplate,
+	deleteWorkspaceTemplate,
 	getWorkspaceTemplate,
 	listWorkspaceTemplates,
 	TemplateNotFoundError,
+	type UpdateTemplateInput,
+	updateWorkspaceTemplate,
 	type WorkspaceTemplate,
+	type WorkspaceTemplateOptions,
 	type WorkspaceTemplateSpec,
 } from "../api/templates.js"
 import { resolveCredential } from "../auth/resolve.js"
-import { parseFlags, UsageError } from "./flags.js"
+import { type FlagValues, parseFlags, UsageError } from "./flags.js"
 import { guardCommand } from "./guard.js"
+import { confirm, isInteractive } from "./prompt.js"
 import { formatTable } from "./table.js"
 
 export interface TemplatesDeps {
@@ -22,6 +27,8 @@ export interface TemplatesDeps {
 	env?: NodeJS.ProcessEnv
 	/** Override TTY interactivity detection (tests). */
 	interactive?: boolean
+	/** Confirmation override (tests). */
+	confirm?: (question: string) => Promise<boolean>
 	/** Clock override for deterministic AGE columns (tests). */
 	now?: () => Date
 	/** ANSI colors on stdout (tests); defaults to stdout being a TTY. */
@@ -35,6 +42,8 @@ Verbs:
   list    List workspace templates  (alias: ls)
   get     Show template details
   create  Create a workspace template
+  edit    Edit a workspace template
+  delete  Delete a workspace template
 
 Options:
   --help   Show this help`
@@ -50,7 +59,7 @@ File:
 
 Inline:
   --name <name>           Template name (required, immutable, lowercase)
-  --desc <text>            Description
+  --desc <text>           Description; quote text containing spaces
   --cpu <qty>              CPU request (e.g. "500m", "2")
   --memory <qty>           Memory request (e.g. "1Gi", "512Mi")
   --storage <qty>          PVC size (e.g. "20Gi")
@@ -62,7 +71,42 @@ Inline:
 
   --help                  Show this help`
 
-/** `kimchictl templates <verb> …` — read-only browse of workspace templates. */
+const EDIT_USAGE = `Usage:
+  kimchictl templates edit <name-or-id> [options]
+
+Inline flags preserve unspecified fields. --file replaces the complete definition.
+The backend update operation always sends a full replacement.
+
+File (full replacement):
+  --file, -f <path>        Read editable fields from a JSON file
+                           (same shape as 'templates get --output json')
+
+Inline (merged with current values):
+  --desc <text>            Description
+  --cpu <qty>              CPU request (e.g. "500m", "2")
+  --memory <qty>           Memory request (e.g. "1Gi", "512Mi")
+  --storage <qty>          PVC size (e.g. "20Gi")
+  --dep <tool>             Replace dependencies (repeatable)
+  --egress-allow <dest>    Replace allowed egress destinations (repeatable)
+  --egress-deny <dest>     Replace denied egress destinations (repeatable)
+  --egress-default-allow  Allow egress by default
+  --egress-default-deny   Deny egress by default
+  --init-script <script>  Boot script (or @file to read from file)
+
+Clear fields:
+  --clear-desc
+  --clear-cpu
+  --clear-memory
+  --clear-storage
+  --clear-deps
+  --clear-egress
+  --clear-init-script
+  --clear-files
+  --clear-archive-retention
+
+  --help                  Show this help`
+
+/** `kimchictl templates <verb> …` — manage workspace templates. */
 export async function runTemplates(args: string[], deps: TemplatesDeps = {}): Promise<number> {
 	const [verb, ...rest] = args
 	switch (verb) {
@@ -73,6 +117,10 @@ export async function runTemplates(args: string[], deps: TemplatesDeps = {}): Pr
 			return runTemplatesGet(rest, deps)
 		case "create":
 			return runTemplatesCreate(rest, deps)
+		case "edit":
+			return runTemplatesEdit(rest, deps)
+		case "delete":
+			return runTemplatesDelete(rest, deps)
 		case "help":
 		case "--help":
 		case "-h":
@@ -158,25 +206,7 @@ Options:
 
 	const credential = await resolveCredential(deps.env)
 	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
-	const ref = positionals[0] ?? ""
-
-	// Templates are addressed by ID in the API; when the ref is a name,
-	// list-and-match (the API has no by-name lookup).
-	let template: WorkspaceTemplate | undefined
-	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)) {
-		template = await getWorkspaceTemplate(credential.bearer, ref, apiOptions)
-	} else {
-		const all = await listWorkspaceTemplates(credential.bearer, apiOptions)
-		const matches = all.filter((t) => t.name === ref || t.name.startsWith(ref))
-		if (matches.length === 0) throw new TemplateNotFoundError(ref)
-		if (matches.length > 1)
-			throw new AmbiguousTemplateError(
-				ref,
-				matches.map((t) => t.name),
-			)
-		template = matches[0]
-	}
-	if (!template) throw new TemplateNotFoundError(ref)
+	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions)
 
 	if (values.output === "json") {
 		console.log(JSON.stringify(serializeTemplate(template), null, 2))
@@ -187,6 +217,300 @@ Options:
 		console.log(line)
 	}
 	return 0
+}
+
+async function resolveWorkspaceTemplate(
+	apiKey: string,
+	ref: string,
+	options: WorkspaceTemplateOptions,
+): Promise<WorkspaceTemplate> {
+	// Templates are addressed by ID in the API; when the ref is a name,
+	// list-and-match (the API has no by-name lookup).
+	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)) {
+		return getWorkspaceTemplate(apiKey, ref, options)
+	}
+
+	const all = await listWorkspaceTemplates(apiKey, options)
+	const matches = all.filter((t) => t.name === ref || t.name.startsWith(ref))
+	if (matches.length === 0) throw new TemplateNotFoundError(ref)
+	if (matches.length > 1) {
+		throw new AmbiguousTemplateError(
+			ref,
+			matches.map((t) => t.name),
+		)
+	}
+	const template = matches[0]
+	if (!template) throw new TemplateNotFoundError(ref)
+	return template
+}
+
+async function runTemplatesDelete(args: string[], deps: TemplatesDeps): Promise<number> {
+	const { values, positionals } = parseFlags("templates delete", args, {
+		force: { type: "boolean", short: "f" },
+	})
+	if (values.help) {
+		console.log(`Usage:
+  kimchictl templates delete <name-or-id> [options]
+
+Deletes a template without affecting existing workspaces.
+
+Options:
+  --force, -f   Skip the confirmation prompt
+  --help        Show this help`)
+		return 0
+	}
+	if (positionals.length !== 1) {
+		throw new UsageError("kimchictl templates delete: expected exactly one template name or ID")
+	}
+
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions)
+
+	if (!values.force) {
+		const interactive = deps.interactive ?? isInteractive()
+		const question = `Delete template "${template.name}"? This cannot be undone; existing workspaces are not affected. [y/N] `
+		const ok = await (deps.confirm ? deps.confirm(question) : interactive ? confirm(question) : false)
+		if (!ok) {
+			if (!deps.confirm && !interactive) {
+				console.error(`kimchictl templates delete: not interactive — re-run with --force to delete ${template.name}`)
+				return 1
+			}
+			console.log("Aborted.")
+			return 0
+		}
+	}
+
+	await deleteWorkspaceTemplate(credential.bearer, template.id, apiOptions)
+	console.log(`✓ deleted template ${template.name}`)
+	return 0
+}
+
+const INLINE_EDIT_FLAGS = [
+	"desc",
+	"cpu",
+	"memory",
+	"storage",
+	"dep",
+	"egress-allow",
+	"egress-deny",
+	"egress-default-allow",
+	"egress-default-deny",
+	"init-script",
+	"clear-desc",
+	"clear-cpu",
+	"clear-memory",
+	"clear-storage",
+	"clear-deps",
+	"clear-egress",
+	"clear-init-script",
+	"clear-files",
+	"clear-archive-retention",
+] as const
+
+async function runTemplatesEdit(args: string[], deps: TemplatesDeps): Promise<number> {
+	const { values, positionals } = parseFlags("templates edit", args, {
+		file: { type: "string", short: "f" },
+		desc: { type: "string" },
+		cpu: { type: "string" },
+		memory: { type: "string" },
+		storage: { type: "string" },
+		dep: { type: "string", multiple: true },
+		"egress-allow": { type: "string", multiple: true },
+		"egress-deny": { type: "string", multiple: true },
+		"egress-default-allow": { type: "boolean" },
+		"egress-default-deny": { type: "boolean" },
+		"init-script": { type: "string" },
+		"clear-desc": { type: "boolean" },
+		"clear-cpu": { type: "boolean" },
+		"clear-memory": { type: "boolean" },
+		"clear-storage": { type: "boolean" },
+		"clear-deps": { type: "boolean" },
+		"clear-egress": { type: "boolean" },
+		"clear-init-script": { type: "boolean" },
+		"clear-files": { type: "boolean" },
+		"clear-archive-retention": { type: "boolean" },
+	})
+	if (values.help) {
+		console.log(EDIT_USAGE)
+		return 0
+	}
+	if (positionals.length !== 1) {
+		throw new UsageError("kimchictl templates edit: expected exactly one template name or ID")
+	}
+
+	const file = validateEditFlags(values)
+	const fileInput = file ? readTemplateEditFile(file) : undefined
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions)
+
+	if (fileInput?.name !== undefined && fileInput.name !== template.name) {
+		throw new UsageError(
+			`kimchictl templates edit: template name is immutable: "${fileInput.name}" does not match stored name "${template.name}"`,
+		)
+	}
+
+	const input = fileInput ?? buildInlineTemplateUpdate(template, values)
+	const updated = await updateWorkspaceTemplate(credential.bearer, template.id, input, apiOptions)
+	console.log(`✓ updated template ${updated.name || template.name}`)
+	return 0
+}
+
+function validateEditFlags(values: FlagValues): string | undefined {
+	const file = values.file
+	if (file !== undefined && (typeof file !== "string" || file.length === 0)) {
+		throw new UsageError("kimchictl templates edit: --file requires a non-empty path")
+	}
+
+	const hasInline = INLINE_EDIT_FLAGS.some((flag) => values[flag] !== undefined)
+	if (file !== undefined && hasInline) {
+		throw new UsageError(
+			"kimchictl templates edit: --file and inline edit/clear flags are mutually exclusive — the file replaces the full definition",
+		)
+	}
+	if (file === undefined && !hasInline) {
+		throw new UsageError("kimchictl templates edit: no changes specified — use inline edit/clear flags or --file")
+	}
+
+	for (const [setFlag, clearFlag] of [
+		["desc", "clear-desc"],
+		["cpu", "clear-cpu"],
+		["memory", "clear-memory"],
+		["storage", "clear-storage"],
+		["dep", "clear-deps"],
+		["init-script", "clear-init-script"],
+	] as const) {
+		if (values[setFlag] !== undefined && values[clearFlag] !== undefined) {
+			throw new UsageError(`kimchictl templates edit: --${setFlag} and --${clearFlag} are mutually exclusive`)
+		}
+	}
+	if (values["egress-default-allow"] && values["egress-default-deny"]) {
+		throw new UsageError(
+			"kimchictl templates edit: --egress-default-allow and --egress-default-deny are mutually exclusive",
+		)
+	}
+	if (
+		values["clear-egress"] &&
+		["egress-allow", "egress-deny", "egress-default-allow", "egress-default-deny"].some(
+			(flag) => values[flag] !== undefined,
+		)
+	) {
+		throw new UsageError("kimchictl templates edit: --clear-egress cannot be combined with other egress flags")
+	}
+	return file
+}
+
+function readTemplateEditFile(file: string): UpdateTemplateInput {
+	let raw: unknown
+	try {
+		raw = JSON.parse(readFileSync(resolve(file), "utf-8")) as unknown
+	} catch (err) {
+		throw new UsageError(`kimchictl templates edit: --file: ${err instanceof Error ? err.message : String(err)}`)
+	}
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new UsageError("kimchictl templates edit: --file must contain a JSON object")
+	}
+
+	const value = raw as Record<string, unknown>
+	if (value.name !== undefined && typeof value.name !== "string") {
+		throw new UsageError('kimchictl templates edit: --file: "name" must be a string')
+	}
+	if (value.description !== undefined && typeof value.description !== "string") {
+		throw new UsageError('kimchictl templates edit: --file: "description" must be a string')
+	}
+	if (
+		value.spec !== undefined &&
+		(typeof value.spec !== "object" || value.spec === null || Array.isArray(value.spec))
+	) {
+		throw new UsageError('kimchictl templates edit: --file: "spec" must be an object')
+	}
+
+	// Ignore output-only fields from `templates get --output json`. Omitted
+	// editable fields stay omitted deliberately: the API treats this as a full replacement.
+	return {
+		...(typeof value.name === "string" ? { name: value.name } : {}),
+		...(typeof value.description === "string" ? { description: value.description } : {}),
+		...(typeof value.spec === "object" && value.spec !== null ? { spec: value.spec as WorkspaceTemplateSpec } : {}),
+	}
+}
+
+function buildInlineTemplateUpdate(template: WorkspaceTemplate, values: FlagValues): UpdateTemplateInput {
+	const spec: WorkspaceTemplateSpec = structuredClone(template.spec ?? {})
+	let description = template.description
+	if (values["clear-desc"]) description = ""
+	else if (typeof values.desc === "string") description = values.desc
+
+	for (const [flag, field] of [
+		["cpu", "cpu"],
+		["memory", "memory"],
+		["storage", "pvcSize"],
+	] as const) {
+		const value = values[flag]
+		if (typeof value === "string") {
+			const resources = spec.resources ?? {}
+			resources[field] = value
+			spec.resources = resources
+		}
+	}
+	for (const [flag, field] of [
+		["clear-cpu", "cpu"],
+		["clear-memory", "memory"],
+		["clear-storage", "pvcSize"],
+	] as const) {
+		if (values[flag] && spec.resources) spec.resources[field] = undefined
+	}
+	if (spec.resources && !spec.resources.cpu && !spec.resources.memory && !spec.resources.pvcSize) {
+		spec.resources = undefined
+	}
+
+	if (values["clear-deps"]) spec.dependencies = undefined
+	else if (values.dep !== undefined) spec.dependencies = stringArrayFlag(values.dep)
+
+	if (values["clear-egress"]) {
+		spec.egressPolicy = undefined
+	} else {
+		const hasEgressEdit = ["egress-allow", "egress-deny", "egress-default-allow", "egress-default-deny"].some(
+			(flag) => values[flag] !== undefined,
+		)
+		if (hasEgressEdit) {
+			const egressPolicy = spec.egressPolicy ?? {}
+			if (values["egress-allow"] !== undefined) egressPolicy.allowed = stringArrayFlag(values["egress-allow"])
+			if (values["egress-deny"] !== undefined) egressPolicy.denied = stringArrayFlag(values["egress-deny"])
+			if (values["egress-default-allow"]) egressPolicy.denyByDefault = false
+			if (values["egress-default-deny"]) egressPolicy.denyByDefault = true
+			spec.egressPolicy = egressPolicy
+		}
+	}
+
+	if (values["clear-init-script"]) spec.initScript = undefined
+	else if (typeof values["init-script"] === "string") {
+		spec.initScript = readInitScript(values["init-script"], "kimchictl templates edit")
+	}
+	if (values["clear-files"]) spec.files = undefined
+	if (values["clear-archive-retention"]) spec.archiveRetention = undefined
+
+	return {
+		name: template.name,
+		description,
+		...(Object.values(spec).some((value) => value !== undefined) ? { spec } : {}),
+	}
+}
+
+function stringArrayFlag(value: FlagValues[string]): string[] {
+	return Array.isArray(value)
+		? value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+		: []
+}
+
+function readInitScript(raw: string, command: string): string {
+	if (!raw.startsWith("@")) return raw
+	const scriptPath = raw.slice(1)
+	try {
+		return readFileSync(resolve(scriptPath), "utf-8")
+	} catch {
+		throw new UsageError(`${command}: --init-script: cannot read ${scriptPath}`)
+	}
 }
 
 async function runTemplatesCreate(args: string[], deps: TemplatesDeps): Promise<number> {
@@ -283,18 +607,7 @@ async function runTemplatesCreate(args: string[], deps: TemplatesDeps): Promise<
 		}
 
 		const initScriptRaw = typeof values["init-script"] === "string" ? values["init-script"] : undefined
-		if (initScriptRaw) {
-			if (initScriptRaw.startsWith("@")) {
-				const scriptPath = initScriptRaw.slice(1)
-				try {
-					spec.initScript = readFileSync(resolve(scriptPath), "utf-8")
-				} catch {
-					throw new UsageError(`kimchictl templates create: --init-script: cannot read ${scriptPath}`)
-				}
-			} else {
-				spec.initScript = initScriptRaw
-			}
-		}
+		if (initScriptRaw) spec.initScript = readInitScript(initScriptRaw, "kimchictl templates create")
 
 		input = {
 			name,
