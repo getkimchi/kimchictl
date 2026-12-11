@@ -4,8 +4,8 @@ import type { ApiOptions } from "./types.js"
 import { RemoteNetworkError } from "./types.js"
 
 /**
- * Workspace-template client — read-only surface against the
- * WorkspaceTemplatesAPI (proto: workspacetemplates_api.proto).
+ * Workspace-template client for the WorkspaceTemplatesAPI
+ * (proto: workspacetemplates_api.proto).
  *
  * Templates are named, organization-scoped presets of workspace creation
  * parameters (resources, dependencies, egress policy, init script). They are
@@ -25,6 +25,9 @@ export interface WorkspaceTemplateSpec {
 		denied?: string[]
 	}
 	initScript?: string
+	files?: Record<string, string>
+	/** Protobuf JSON duration (for example "0s" or "2592000s"). */
+	archiveRetention?: string
 }
 
 export interface WorkspaceTemplate {
@@ -68,6 +71,13 @@ export interface CreateTemplateInput {
 	spec?: WorkspaceTemplateSpec
 }
 
+/** Editable template fields; PATCH sends a full replacement definition. */
+export interface UpdateTemplateInput {
+	name?: string
+	description?: string
+	spec?: WorkspaceTemplateSpec
+}
+
 export async function createWorkspaceTemplate(
 	apiKey: string,
 	input: CreateTemplateInput,
@@ -86,6 +96,39 @@ export async function createWorkspaceTemplate(
 		url,
 		{
 			method: "POST",
+			headers: authHeaders(apiKey, orgId, { "Content-Type": "application/json" }),
+			body: JSON.stringify(body),
+		},
+		fetchImpl,
+		30_000,
+		options?.signal,
+	)
+	await checkResponse(resp, url)
+
+	const data: unknown = await resp.json().catch(() => undefined)
+	return mapWorkspaceTemplate(data, endpoint)
+}
+
+export async function updateWorkspaceTemplate(
+	apiKey: string,
+	id: string,
+	input: UpdateTemplateInput,
+	options?: WorkspaceTemplateOptions,
+): Promise<WorkspaceTemplate> {
+	const fetchImpl = options?.fetch ?? globalThis.fetch
+	const endpoint = resolveEndpoint(options)
+	const orgId = await resolveOrgId(apiKey, options)
+
+	const body: Record<string, unknown> = {}
+	if (input.name !== undefined) body.name = input.name
+	if (input.description !== undefined) body.description = input.description
+	if (input.spec !== undefined) body.spec = input.spec
+
+	const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/workspace-templates/${encodeURIComponent(id)}`
+	const resp = await fetchWithTimeout(
+		url,
+		{
+			method: "PATCH",
 			headers: authHeaders(apiKey, orgId, { "Content-Type": "application/json" }),
 			body: JSON.stringify(body),
 		},
@@ -154,6 +197,26 @@ export async function getWorkspaceTemplate(
 	return mapWorkspaceTemplate(data, endpoint)
 }
 
+export async function deleteWorkspaceTemplate(
+	apiKey: string,
+	id: string,
+	options?: WorkspaceTemplateOptions,
+): Promise<void> {
+	const fetchImpl = options?.fetch ?? globalThis.fetch
+	const endpoint = resolveEndpoint(options)
+	const orgId = await resolveOrgId(apiKey, options)
+
+	const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/workspace-templates/${encodeURIComponent(id)}`
+	const resp = await fetchWithTimeout(
+		url,
+		{ method: "DELETE", headers: authHeaders(apiKey, orgId) },
+		fetchImpl,
+		30_000,
+		options?.signal,
+	)
+	await checkResponse(resp, url)
+}
+
 function mapWorkspaceTemplate(raw: unknown, endpoint: string): WorkspaceTemplate {
 	if (typeof raw !== "object" || raw === null) {
 		throw new RemoteNetworkError(`Invalid workspace-template entry in response from ${endpoint}`)
@@ -219,6 +282,16 @@ function mapTemplateSpec(raw: unknown): WorkspaceTemplateSpec | undefined {
 
 	if (typeof s.initScript === "string") {
 		spec.initScript = s.initScript
+	}
+
+	if (typeof s.files === "object" && s.files !== null && !Array.isArray(s.files)) {
+		spec.files = Object.fromEntries(
+			Object.entries(s.files).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+		)
+	}
+
+	if (typeof s.archiveRetention === "string") {
+		spec.archiveRetention = s.archiveRetention
 	}
 
 	return Object.keys(spec).length > 0 ? spec : undefined

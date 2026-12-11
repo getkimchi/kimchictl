@@ -38,7 +38,30 @@ kimchictl workspace create --desc "blog refactor"
 kimchictl ssh pensive-brainy-kimchi-c711c6-56d6      # or plain: ssh <name>.remote.kimchi.dev
 ```
 
-`workspace create` defaults to a random base template (Rust, Python, Go, JS/TS). Pass `--template <name>` once named templates ship; the CLI tells you when the API starts accepting them.
+`workspace create` defaults to a random base template (Rust, Python, Go, JS/TS). Use `--template <name>` or `--template-id <uuid>` to create a workspace from a named template instead.
+
+## Workspace templates
+
+```sh
+kimchictl templates create --name python-data --cpu 2 --memory 4Gi --dep python --dep uv
+kimchictl templates list
+# Inline edit; preserves unspecified fields.
+kimchictl templates edit python-data --desc "Python data science"
+kimchictl templates delete python-data
+kimchictl workspace create --template python-data
+```
+
+Alternatively, use JSON replacement as a separate workflow. Export the template, modify `template.json` locally, then apply the updated file:
+
+```sh
+kimchictl templates get python-data --output json > template.json
+# Edit template.json before applying it.
+kimchictl templates edit python-data --file template.json
+```
+
+`templates create` and `templates edit` accept JSON files with `--file`. Inline edits preserve unspecified fields. **`edit --file` replaces rather than merges the definition**, so omitted fields may be cleared.
+
+See `kimchictl templates <create|edit|delete> --help` for all options. Template edits and deletion do not change existing workspaces.
 
 ## SSH integration
 
@@ -68,6 +91,12 @@ kimchictl workspace get <name>
 kimchictl workspace delete <name> [--force]
 kimchictl workspace suspend <name>                  Hibernate a workspace
 kimchictl workspace resume <name> [--no-wait] [--timeout <seconds>]  Wake a suspended workspace (waits for ACTIVE)
+
+kimchictl templates list [--output table|json]
+kimchictl templates get <name-or-id> [--output text|json]
+kimchictl templates create [--file <path> | --name <name> ...]
+kimchictl templates edit <name-or-id> [--file <path> | edit/clear flags]
+kimchictl templates delete <name-or-id> [--force]
 
 kimchictl ssh <name> [command...]     Connect (resumes hibernated workspaces)
 kimchictl ssh setup [--uninstall]     Manage the native SSH integration
