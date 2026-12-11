@@ -169,6 +169,8 @@ describe("buildOpenSshArgs", () => {
 			"ssh",
 			"-N",
 			"-T",
+			"-S",
+			"none",
 			"-o",
 			"BatchMode=yes",
 			"-o",

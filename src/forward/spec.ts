@@ -115,6 +115,8 @@ export function buildOpenSshArgs(host: string, specs: ForwardSpec[]): string[] {
 		"ssh",
 		"-N",
 		"-T",
+		"-S",
+		"none",
 		"-o",
 		"BatchMode=yes",
 		"-o",
