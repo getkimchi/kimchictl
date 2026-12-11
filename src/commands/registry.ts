@@ -1,4 +1,5 @@
 import { runCompletion } from "./completion.js"
+import { runForward } from "./forward.js"
 import { guardCommand } from "./guard.js"
 import { runLogin } from "./login.js"
 import { runLogout } from "./logout.js"
@@ -33,6 +34,7 @@ export const COMMANDS: CommandDefinition[] = [
 	},
 	{ name: "ws", summary: "Alias for workspace", hidden: true, run: guardCommand(runWorkspace) },
 	{ name: "ssh", summary: "Connect to a workspace over SSH", run: guardCommand(runSsh) },
+	{ name: "forward", summary: "Forward TCP ports to and from a workspace over SSH", run: guardCommand(runForward) },
 	{ name: "templates", summary: "Browse workspace templates (list | get)", run: guardCommand(runTemplates) },
 	{ name: "update", summary: "Check for and install a newer kimchictl release", run: guardCommand(runUpdate) },
 	{

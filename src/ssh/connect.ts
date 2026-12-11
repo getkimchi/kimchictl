@@ -44,11 +44,14 @@ export async function ensureSshIntegration(options: {
 	return true
 }
 
-export interface SshConnectOptions extends ApiOptions {
+export interface SshWorkspaceOptions extends ApiOptions {
 	env?: NodeJS.ProcessEnv
+	sleep?: (ms: number) => Promise<void>
+}
+
+export interface SshConnectOptions extends SshWorkspaceOptions {
 	/** Exec seam (tests): run system ssh, return its exit status. */
 	exec?: (args: string[]) => number
-	sleep?: (ms: number) => Promise<void>
 }
 
 function defaultExec(args: string[]): number {
@@ -56,15 +59,10 @@ function defaultExec(args: string[]): number {
 }
 
 /**
- * Connect to a workspace with system ssh: ensure integration → resume a
- * hibernated workspace (and wait for it) → exec `ssh <alias>.<domain>` with
- * inherited stdio. Extra args are passed to ssh as the remote command.
+ * Ensure SSH integration and resolve a workspace to its fully qualified host,
+ * resuming and waiting for a hibernated workspace when needed.
  */
-export async function connectToWorkspace(
-	name: string,
-	remoteCommand: string[],
-	options: SshConnectOptions = {},
-): Promise<number> {
+export async function prepareWorkspaceHost(name: string, options: SshWorkspaceOptions = {}): Promise<string> {
 	const env = options.env ?? process.env
 	await ensureSshIntegration({ env })
 
@@ -96,6 +94,18 @@ export async function connectToWorkspace(
 	}
 
 	const domain = resolveSshDomain(undefined, env)
-	const host = `${workspace.alias}.${domain}`
+	return `${workspace.alias}.${domain}`
+}
+
+/**
+ * Connect to a workspace with system ssh, using the same preparation as other
+ * SSH-based commands. Extra args are passed to ssh as the remote command.
+ */
+export async function connectToWorkspace(
+	name: string,
+	remoteCommand: string[],
+	options: SshConnectOptions = {},
+): Promise<number> {
+	const host = await prepareWorkspaceHost(name, options)
 	return (options.exec ?? defaultExec)(["ssh", host, ...remoteCommand])
 }
