@@ -102,7 +102,7 @@ The SSO flow uses a fixed loopback callback at `http://localhost:8765/callback` 
 | --- | --- |
 | `KIMCHI_API_KEY` | API key override (highest precedence) |
 | `KIMCHI_REMOTE_ENDPOINT` | API endpoint override (default `https://app.kimchi.dev/api`) |
-| `KIMCHI_WEB_APP_URL` | Web app URL override for browser login |
+| `KIMCHI_WEB_APP_URL` | Web app URL override for browser login and workspace IDE links |
 | `KIMCHI_CODING_AGENT_DIR` | Override the shared credential directory |
 | `KIMCHICTL_NO_SSH_SETUP` | Skip all automatic SSH integration |
 | `KIMCHICTL_SSH_DOMAIN` | Override the workspace wildcard domain |

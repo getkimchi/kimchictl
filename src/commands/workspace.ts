@@ -14,6 +14,7 @@ import {
 	listWorkspaces,
 	type Workspace,
 } from "../api/workspaces.js"
+import { resolveWebAppUrl } from "../auth/browser-login.js"
 import { resolveCredential } from "../auth/resolve.js"
 import { resolveSshDomain } from "../ssh/config.js"
 import { parseFlags, UsageError } from "./flags.js"
@@ -559,11 +560,13 @@ function dim(text: string, color: boolean): string {
 	return color ? `\x1b[2m${text}\x1b[0m` : text
 }
 
-/** Connect hints shared by `get` and `create`: ssh command + web IDE URL. */
+/** Connect hints shared by `get` and `create`: ssh command + Kimchi app IDE deep link. */
 function connectLines(workspace: Workspace, env?: NodeJS.ProcessEnv): string[] {
 	if (!workspace.uri) return []
 	const domain = resolveSshDomain(undefined, env ?? process.env)
-	return ["  Connect:", `    $ ssh ${workspace.alias}.${domain}`, `    $ https://${workspace.uri}/public/ide/`]
+	const webAppUrl = resolveWebAppUrl({ webAppUrl: (env ?? process.env).KIMCHI_WEB_APP_URL }).replace(/\/+$/, "")
+	const ideUrl = `${webAppUrl}/remote-sessions/${encodeURIComponent(workspace.id)}/ide`
+	return ["  Connect:", `    $ ssh ${workspace.alias}.${domain}`, `    $ ${ideUrl}`]
 }
 
 /** Hero-line card ("Option C"): name+status first, dim metadata, resources, connect block. */
