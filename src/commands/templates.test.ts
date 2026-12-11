@@ -69,6 +69,12 @@ const TEMPLATE_JSON = {
 	updateTime: "2026-01-01T00:00:00Z",
 }
 
+const RUST_GO_TEMPLATE = {
+	...TEMPLATE_JSON,
+	id: "bbbb1111-2222-3333-4444-555555555555",
+	name: "rust-go",
+}
+
 function templateFetch(items: unknown[]): typeof globalThis.fetch {
 	return stubFetch(async (url, init) => {
 		if (url.endsWith("workspace-tokens:verifyKey")) return jsonResponse({ organizationId: "org-1" })
@@ -164,6 +170,16 @@ describe("kimchictl templates (top-level)", () => {
 		expect(text).toContain("egress  allow: *.github.com")
 	})
 
+	it("keeps unique prefix lookup for get while rejecting ambiguous prefixes", async () => {
+		const unique = await run(["get", "ru"], templateFetch([TEMPLATE_JSON]))
+		const ambiguous = await run(["get", "ru"], templateFetch([TEMPLATE_JSON, RUST_GO_TEMPLATE]))
+
+		expect(unique.code).toBe(0)
+		expect(unique.lines.join("\n")).toContain("rust  template")
+		expect(ambiguous.code).toBe(1)
+		expect(ambiguous.errors.join("\n")).toContain("Multiple workspace templates match")
+	})
+
 	it("resolves by UUID without listing", async () => {
 		const fetch = templateFetch([TEMPLATE_JSON])
 		const calls: string[] = []
@@ -194,12 +210,16 @@ describe("kimchictl templates delete", () => {
 		const calls: TemplateCall[] = []
 		const questions: string[] = []
 
-		const { code, lines } = await run(["delete", "rust"], recordedTemplateFetch([TEMPLATE_JSON], calls), {
-			confirm: async (question) => {
-				questions.push(question)
-				return true
+		const { code, lines } = await run(
+			["delete", "rust"],
+			recordedTemplateFetch([TEMPLATE_JSON, RUST_GO_TEMPLATE], calls),
+			{
+				confirm: async (question) => {
+					questions.push(question)
+					return true
+				},
 			},
-		})
+		)
 
 		expect(code).toBe(0)
 		expect(lines).toEqual(["✓ deleted template rust"])
@@ -247,16 +267,19 @@ describe("kimchictl templates delete", () => {
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false)
 	})
 
-	it("rejects unknown and ambiguous references before prompting", async () => {
+	it("does not DELETE unknown or unique prefix references, including with --force", async () => {
 		const confirm = vi.fn(async () => true)
-		const rustGo = { ...TEMPLATE_JSON, id: "bbbb1111-2222-3333-4444-555555555555", name: "rust-go" }
 
-		const missing = await run(["delete", "nope"], templateFetch([]), { confirm })
-		const ambiguous = await run(["delete", "rust"], templateFetch([TEMPLATE_JSON, rustGo]), { confirm })
+		for (const ref of ["nope", "ru"]) {
+			const calls: TemplateCall[] = []
+			const result = await run(["delete", "--force", ref], recordedTemplateFetch([TEMPLATE_JSON], calls), {
+				confirm,
+			})
 
-		expect(missing.code).toBe(1)
-		expect(ambiguous.code).toBe(1)
-		expect(ambiguous.errors.join("\n")).toContain("Multiple workspace templates match")
+			expect(result.code).toBe(1)
+			expect(result.errors.join("\n")).toContain(`No workspace template matches "${ref}"`)
+			expect(calls.some((call) => call.method === "DELETE")).toBe(false)
+		}
 		expect(confirm).not.toHaveBeenCalled()
 	})
 
@@ -306,10 +329,53 @@ describe("kimchictl templates create", () => {
 		expect((await run(["create", "--name", "rust", "unexpected"], templateFetch([]))).code).toBe(2)
 	})
 
+	it("creates from a valid --file payload", async () => {
+		const file = join(agentDir, "create.json")
+		const input = { name: "rust", description: "From file", spec: { dependencies: ["jq"] } }
+		writeFileSync(file, JSON.stringify(input))
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(["create", "--file", file], recordedTemplateFetch([TEMPLATE_JSON], calls))
+
+		expect(code, errors.join("\n")).toBe(0)
+		expect(calls.at(-1)).toMatchObject({ method: "POST", body: input })
+	})
+
 	it("documents multi-word descriptions in help", async () => {
 		const { code, lines } = await run(["create", "--help"], templateFetch([]))
 		expect(code).toBe(0)
 		expect(lines.join("\n")).toContain("quote text containing spaces")
+	})
+})
+
+describe("kimchictl template JSON file handling", () => {
+	it.each(["edit", "create"])("%s sanitizes malformed JSON without exposing its contents", async (verb) => {
+		const file = join(agentDir, `${verb}-malformed.json`)
+		const marker = "HARMLESS_FILE_MARKER"
+		writeFileSync(file, `{"name": ${marker}\u001b[31m}`)
+		const args = verb === "edit" ? ["edit", TEMPLATE_JSON.id, "--file", file] : ["create", "--file", file]
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(args, recordedTemplateFetch([TEMPLATE_JSON], calls))
+		const errorOutput = errors.join("\n")
+
+		expect(code).toBe(2)
+		expect(errors).toEqual([`kimchictl templates ${verb}: --file: invalid JSON`])
+		expect(errorOutput).not.toContain(marker)
+		expect(errorOutput).not.toContain("\u001b")
+		expect(calls).toEqual([])
+	})
+
+	it.each(["edit", "create"])("%s reports unreadable files separately from malformed JSON", async (verb) => {
+		const file = join(agentDir, `${verb}-missing.json`)
+		const args = verb === "edit" ? ["edit", TEMPLATE_JSON.id, "--file", file] : ["create", "--file", file]
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(args, recordedTemplateFetch([TEMPLATE_JSON], calls))
+
+		expect(code).toBe(2)
+		expect(errors).toEqual([`kimchictl templates ${verb}: --file: cannot read ${file}`])
+		expect(calls).toEqual([])
 	})
 })
 
@@ -384,6 +450,25 @@ describe("kimchictl templates edit", () => {
 				initScript: "echo updated",
 			},
 		})
+	})
+
+	it.each([
+		{ flag: "--egress-allow", label: "empty", entries: [""] },
+		{ flag: "--egress-allow", label: "whitespace", entries: ["   "] },
+		{ flag: "--egress-allow", label: "mixed", entries: ["api.example.com", ""] },
+		{ flag: "--egress-deny", label: "empty", entries: [""] },
+		{ flag: "--egress-deny", label: "whitespace", entries: ["\t "] },
+		{ flag: "--egress-deny", label: "mixed", entries: ["blocked.example.com", ""] },
+	])("rejects empty or whitespace-only egress destinations for $flag: $label", async ({ flag, entries }) => {
+		const calls: TemplateCall[] = []
+		const args = ["edit", TEMPLATE_JSON.id]
+		for (const entry of entries) args.push(flag, entry)
+
+		const { code, errors } = await run(args, recordedTemplateFetch([TEMPLATE_JSON], calls))
+
+		expect(code).toBe(2)
+		expect(errors.join("\n")).toContain(`${flag} requires non-empty destinations`)
+		expect(calls).toEqual([])
 	})
 
 	it("can restore deny-by-default while preserving both egress lists", async () => {
@@ -573,20 +658,27 @@ describe("kimchictl templates edit", () => {
 		expect(errors.join("\n")).not.toHaveLength(0)
 	})
 
-	it("does not PATCH unknown or ambiguous references", async () => {
-		const rustGo = { ...TEMPLATE_JSON, id: "bbbb1111-2222-3333-4444-555555555555", name: "rust-go" }
-		const missingCalls: TemplateCall[] = []
-		const ambiguousCalls: TemplateCall[] = []
+	it("does not PATCH unknown or unique prefix references", async () => {
+		for (const ref of ["nope", "ru"]) {
+			const calls: TemplateCall[] = []
+			const result = await run(["edit", ref, "--desc", "x"], recordedTemplateFetch([TEMPLATE_JSON], calls))
 
-		const missing = await run(["edit", "nope", "--desc", "x"], recordedTemplateFetch([], missingCalls))
-		const ambiguous = await run(
-			["edit", "rust", "--desc", "x"],
-			recordedTemplateFetch([TEMPLATE_JSON, rustGo], ambiguousCalls),
+			expect(result.code).toBe(1)
+			expect(result.errors.join("\n")).toContain(`No workspace template matches "${ref}"`)
+			expect(calls.some((call) => call.method === "PATCH")).toBe(false)
+		}
+	})
+
+	it("uses an exact name even when another template has it as a prefix", async () => {
+		const calls: TemplateCall[] = []
+
+		const { code } = await run(
+			["edit", "rust", "--desc", "Updated"],
+			recordedTemplateFetch([TEMPLATE_JSON, RUST_GO_TEMPLATE], calls),
 		)
 
-		expect(missing.code).toBe(1)
-		expect(ambiguous.code).toBe(1)
-		expect([...missingCalls, ...ambiguousCalls].some((call) => call.method === "PATCH")).toBe(false)
+		expect(code).toBe(0)
+		expect(calls.find((call) => call.method === "PATCH")?.url).toContain(TEMPLATE_JSON.id)
 	})
 
 	it("validates positionals and documents merge, replacement, and clearing", async () => {

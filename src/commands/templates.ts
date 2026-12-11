@@ -223,6 +223,7 @@ async function resolveWorkspaceTemplate(
 	apiKey: string,
 	ref: string,
 	options: WorkspaceTemplateOptions,
+	allowPrefix = true,
 ): Promise<WorkspaceTemplate> {
 	// Templates are addressed by ID in the API; when the ref is a name,
 	// list-and-match (the API has no by-name lookup).
@@ -231,7 +232,7 @@ async function resolveWorkspaceTemplate(
 	}
 
 	const all = await listWorkspaceTemplates(apiKey, options)
-	const matches = all.filter((t) => t.name === ref || t.name.startsWith(ref))
+	const matches = all.filter((t) => t.name === ref || (allowPrefix && t.name.startsWith(ref)))
 	if (matches.length === 0) throw new TemplateNotFoundError(ref)
 	if (matches.length > 1) {
 		throw new AmbiguousTemplateError(
@@ -265,7 +266,7 @@ Options:
 
 	const credential = await resolveCredential(deps.env)
 	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
-	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions)
+	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions, false)
 
 	if (!values.force) {
 		const interactive = deps.interactive ?? isInteractive()
@@ -343,7 +344,7 @@ async function runTemplatesEdit(args: string[], deps: TemplatesDeps): Promise<nu
 	const fileInput = file ? readTemplateEditFile(file) : undefined
 	const credential = await resolveCredential(deps.env)
 	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
-	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions)
+	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions, false)
 
 	if (fileInput?.name !== undefined && fileInput.name !== template.name) {
 		throw new UsageError(
@@ -371,6 +372,13 @@ function validateEditFlags(values: FlagValues): string | undefined {
 	}
 	if (file === undefined && !hasInline) {
 		throw new UsageError("kimchictl templates edit: no changes specified — use inline edit/clear flags or --file")
+	}
+
+	for (const flag of ["egress-allow", "egress-deny"] as const) {
+		const entries = values[flag]
+		if (Array.isArray(entries) && entries.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) {
+			throw new UsageError(`kimchictl templates edit: --${flag} requires non-empty destinations`)
+		}
 	}
 
 	for (const [setFlag, clearFlag] of [
@@ -401,13 +409,23 @@ function validateEditFlags(values: FlagValues): string | undefined {
 	return file
 }
 
-function readTemplateEditFile(file: string): UpdateTemplateInput {
-	let raw: unknown
+function readTemplateJSONFile(file: string, command: string): unknown {
+	let contents: string
 	try {
-		raw = JSON.parse(readFileSync(resolve(file), "utf-8")) as unknown
-	} catch (err) {
-		throw new UsageError(`kimchictl templates edit: --file: ${err instanceof Error ? err.message : String(err)}`)
+		contents = readFileSync(resolve(file), "utf-8")
+	} catch {
+		throw new UsageError(`${command}: --file: cannot read ${file}`)
 	}
+
+	try {
+		return JSON.parse(contents) as unknown
+	} catch {
+		throw new UsageError(`${command}: --file: invalid JSON`)
+	}
+}
+
+function readTemplateEditFile(file: string): UpdateTemplateInput {
+	const raw = readTemplateJSONFile(file, "kimchictl templates edit")
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
 		throw new UsageError("kimchictl templates edit: --file must contain a JSON object")
 	}
@@ -561,16 +579,17 @@ async function runTemplatesCreate(args: string[], deps: TemplatesDeps): Promise<
 				"kimchictl templates create: --file and --name are mutually exclusive (the file carries the name)",
 			)
 		}
-		try {
-			const raw = JSON.parse(readFileSync(resolve(file), "utf-8")) as CreateTemplateInput
-			if (typeof raw.name !== "string" || raw.name.length === 0) {
-				throw new UsageError(`kimchictl templates create: --file: missing required field "name"`)
-			}
-			input = raw
-		} catch (err) {
-			if (err instanceof UsageError) throw err
-			throw new UsageError(`kimchictl templates create: --file: ${err instanceof Error ? err.message : String(err)}`)
+		const raw = readTemplateJSONFile(file, "kimchictl templates create")
+		if (
+			typeof raw !== "object" ||
+			raw === null ||
+			!("name" in raw) ||
+			typeof raw.name !== "string" ||
+			raw.name.length === 0
+		) {
+			throw new UsageError(`kimchictl templates create: --file: missing required field "name"`)
 		}
+		input = raw as CreateTemplateInput
 	} else {
 		// Inline flags
 		const name = typeof values.name === "string" && values.name.length > 0 ? values.name : undefined
