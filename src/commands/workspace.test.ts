@@ -157,7 +157,7 @@ describe("kimchictl workspace create", () => {
 			"",
 			"  Connect:",
 			"    $ ssh bright-oak-otter.remote.kimchi.dev",
-			"    $ https://bright-oak-otter.remote.kimchi.dev/public/ide/",
+			"    $ https://app.kimchi.dev/remote-sessions/11111111-2222-3333-4444-555555555555/ide",
 			"",
 			"bright-oak-otter",
 		])
@@ -184,10 +184,26 @@ describe("kimchictl workspace create", () => {
 			"",
 			"  Connect:",
 			"    $ ssh bright-oak-otter.remote.kimchi.dev",
-			"    $ https://bright-oak-otter.remote.kimchi.dev/public/ide/",
+			"    $ https://app.kimchi.dev/remote-sessions/11111111-2222-3333-4444-555555555555/ide",
 			"",
 			"bright-oak-otter",
 		])
+	})
+
+	it("uses the configured Kimchi app URL for the IDE deep link", async () => {
+		vi.stubEnv("KIMCHI_WEB_APP_URL", "https://app.example.test/")
+		const fetch = apiFetch([
+			{
+				method: "POST",
+				match: /\/organizations\/org-1\/workspaces$/,
+				respond: () => jsonResponse(wsJson({ status: "ACTIVE" })),
+			},
+		])
+
+		const { code, lines } = await run(["create", "--no-wait"], fetch)
+
+		expect(code).toBe(0)
+		expect(lines).toContain("    $ https://app.example.test/remote-sessions/11111111-2222-3333-4444-555555555555/ide")
 	})
 
 	it("warns when the workspace is not ACTIVE at the deadline", async () => {
@@ -529,7 +545,7 @@ describe("kimchictl workspace get", () => {
 			"",
 			"  Connect:",
 			"    $ ssh bright-oak-otter.remote.kimchi.dev",
-			"    $ https://bright-oak-otter.remote.kimchi.dev/public/ide/",
+			"    $ https://app.kimchi.dev/remote-sessions/11111111-2222-3333-4444-555555555555/ide",
 		])
 	})
 
