@@ -20,29 +20,30 @@ describe("platformAssetName", () => {
 	it("maps node platform/arch to release asset names", () => {
 		expect(platformAssetName("darwin", "arm64")).toBe("kimchictl-darwin-arm64")
 		expect(platformAssetName("linux", "x64")).toBe("kimchictl-linux-x64")
-		expect(() => platformAssetName("win32" as NodeJS.Platform, "x64")).toThrow("unsupported platform")
+		expect(platformAssetName("win32", "x64")).toBe("kimchictl-windows-x64.exe")
+		// windows-arm64 has no release asset, so it stays unsupported.
+		expect(() => platformAssetName("win32", "arm64")).toThrow("unsupported platform")
+		expect(() => platformAssetName("sunos", "x64")).toThrow("unsupported platform")
 	})
 })
 
 describe("selfUpdateToVersion", () => {
-	function scenario(options?: { withChecksums?: boolean; tamper?: boolean }) {
+	function scenario(options?: { withChecksums?: boolean; tamper?: boolean; platform?: NodeJS.Platform }) {
 		const tmp = makeTempDir()
 		const binary = Buffer.from("#!/bin/fake kimchictl binary\n")
 		const downloads = new Map<string, Buffer>()
+		const platform = options?.platform ?? process.platform
+		const asset = platformAssetName(platform, platform === "win32" ? "x64" : process.arch)
 		// Checksum of the PRISTINE bytes; tamper must corrupt the served binary only.
 		if (options?.withChecksums !== false) {
-			downloads.set(
-				"checksums.txt",
-				Buffer.from(
-					`${createHash("sha256").update(binary).digest("hex")}  kimchictl-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}\n`,
-				),
-			)
+			downloads.set("checksums.txt", Buffer.from(`${createHash("sha256").update(binary).digest("hex")}  ${asset}\n`))
 		}
 		if (options?.tamper) binary[0] = 0x21
 		downloads.set("kimchictl-darwin-arm64", binary)
 		downloads.set("kimchictl-linux-arm64", binary)
 		downloads.set("kimchictl-darwin-x64", binary)
 		downloads.set("kimchictl-linux-x64", binary)
+		downloads.set("kimchictl-windows-x64.exe", binary)
 
 		const written = new Map<string, Buffer>()
 		const renamed: string[][] = []
@@ -113,5 +114,61 @@ describe("selfUpdateToVersion", () => {
 		})
 
 		expect(s.renamed.length).toBe(1)
+	})
+
+	it("on Windows, parks the running executable aside before swapping it in place", async () => {
+		const s = scenario({ platform: "win32" })
+		const rmCalls: string[] = []
+		const target = "C:\\Program Files\\kimchictl\\kimchictl.exe"
+
+		await selfUpdateToVersion({
+			targetPath: target,
+			version: "0.3.0",
+			platform: "win32",
+			arch: "x64",
+			download: s.download,
+			renameFn: s.renameFn,
+			chmodFn: s.chmodFn,
+			rmFn: async (path) => {
+				rmCalls.push(path)
+			},
+			tmpRoot: s.tmp,
+		})
+
+		expect(s.renamed).toEqual([
+			[target, `${target}.old`],
+			[expect.stringContaining("kimchictl-update-"), target],
+		])
+		expect(rmCalls).toEqual([`${target}.old`, `${target}.old`])
+	})
+
+	it("on Windows, restores the parked binary when the swap fails", async () => {
+		const s = scenario({ platform: "win32" })
+		const target = "C:\\Program Files\\kimchictl\\kimchictl.exe"
+		const renameFn = async (from: string, to: string) => {
+			if (to === target && from.includes("kimchictl-update-")) {
+				throw new Error("EPERM: rename over the running executable")
+			}
+			s.renamed.push([from, to])
+		}
+
+		await expect(
+			selfUpdateToVersion({
+				targetPath: target,
+				version: "0.3.0",
+				platform: "win32",
+				arch: "x64",
+				download: s.download,
+				renameFn,
+				chmodFn: s.chmodFn,
+				rmFn: async () => {},
+				tmpRoot: s.tmp,
+			}),
+		).rejects.toThrow(/EPERM/)
+
+		expect(s.renamed).toEqual([
+			[target, `${target}.old`],
+			[`${target}.old`, target],
+		])
 	})
 })
