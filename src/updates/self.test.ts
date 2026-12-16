@@ -14,6 +14,14 @@ describe("detectInstallMethod", () => {
 		expect(detectInstallMethod(() => "/usr/local/bin/kimchictl")).toBe("binary")
 		expect(detectInstallMethod(() => "/home/u/.local/bin/kimchictl")).toBe("binary")
 	})
+
+	it("classifies Windows-style paths too (backslashes, .exe suffixes)", () => {
+		expect(detectInstallMethod(() => "C:\\Users\\lache\\AppData\\Local\\Programs\\kimchictl\\kimchictl.exe")).toBe(
+			"binary",
+		)
+		expect(detectInstallMethod(() => "C:\\Users\\lache\\scoop\\apps\\bun\\bun.exe")).toBe("runtime")
+		expect(detectInstallMethod(() => "C:\\Program Files\\nodejs\\node.exe")).toBe("runtime")
+	})
 })
 
 describe("platformAssetName", () => {

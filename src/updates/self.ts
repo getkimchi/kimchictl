@@ -19,19 +19,27 @@ export function detectInstallMethod(realpath: () => string): InstallMethod {
 	if (/\/(Cellar|linuxbrew)\/[^/]*kimchictl?\//.test(target) || /homebrew.*kimchictl/i.test(target)) {
 		return "homebrew"
 	}
-	const base = basename(target)
-	if (base === "node" || base === "bun" || base === "node.exe") {
+	const base = runtimeBaseName(target)
+	if (base === "node" || base === "bun") {
 		return "runtime"
 	}
 	return "binary"
+}
+
+/** node:path.basename is platform-flavored (\ is only a separator on Windows);
+ *  strip .exe and split on both separators so Windows-style paths classify the
+ *  same everywhere. */
+function runtimeBaseName(p: string): string {
+	const base = basename(p).split(/[\\/]/).pop() ?? ""
+	return base.replace(/\.exe$/i, "")
 }
 
 /** realpath of the running executable, best-effort. */
 export function defaultInstallMethod(execPath = process.execPath): InstallMethod {
 	// bun-compiled binaries ARE the install (execPath is the binary); node/bun
 	// runtime hosts are npm/dev installs.
-	const base = basename(execPath)
-	if (base === "node" || base === "bun" || base === "node.exe") return "runtime"
+	const base = runtimeBaseName(execPath)
+	if (base === "node" || base === "bun") return "runtime"
 	return detectInstallMethod(() => execPath)
 }
 

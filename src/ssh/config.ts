@@ -66,6 +66,23 @@ function shellQuote(token: string): string {
 	return /\s|"|'/.test(token) ? `"${token.replace(/"/g, '\\"')}"` : token
 }
 
+/** Basename across separators: node:path.basename is platform-flavored, and
+ *  production paths may be Windows-style while tests run on POSIX. */
+function anyBase(path: string): string {
+	return path.split(/[\\/]/).pop() ?? ""
+}
+
+/** Bun-compiled executables expose their embedded module graph under a virtual
+ *  bunfs root — `/$bunfs/root/…` on POSIX, `B:\~BUN\root\…` on Windows. Those
+ *  paths exist only in-process and must never leak into ssh's ProxyCommand. */
+const BUNFS_PATH = /(?:^|[\\/])(?:\$bunfs|~BUN)(?:[\\/]|$)/i
+
+/** path.resolve is platform-flavored; an absolute Windows-style entry (drive
+ *  letter or any root) must not be cwd-prefixed when parsed on POSIX. */
+function resolveAny(entry: string): string {
+	return /^[A-Za-z]:[\\/]|^[\\/]/.test(entry) ? entry : resolve(entry)
+}
+
 /**
  * The ProxyCommand must not rely on ssh's PATH lookup — point it at a
  * fully-qualified command:
@@ -75,7 +92,11 @@ function shellQuote(token: string): string {
  * Bare `kimchictl` remains only as a last resort when no entry can be named.
  */
 export function resolveProxyCommandTarget(execPath: string = process.execPath, entryScript?: string): string {
-	const base = execPath.split("/").pop() ?? ""
+	// .exe is stripped so Windows binaries (kimchictl.exe) classify like their
+	// POSIX siblings; case-insensitive for the same reason.
+	const base = anyBase(execPath)
+		.replace(/\.exe$/i, "")
+		.toLowerCase()
 	if (base === "kimchictl" || base.startsWith("kimchictl-")) {
 		return shellQuote(execPath)
 	}
@@ -86,8 +107,14 @@ export function resolveProxyCommandTarget(execPath: string = process.execPath, e
 		return shellQuote(execPath)
 	}
 	const entry = entryScript ?? process.argv[1]
-	if (entry) {
-		return `${shellQuote(execPath)} ${shellQuote(resolve(entry))}`
+	// In a bun-compiled binary argv[1]/Bun.main is the virtual bunfs entry
+	// (/$bunfs/root/…, B:\~BUN\root\…), not a runnable script — point ssh at
+	// the executable itself instead.
+	if (entry && !BUNFS_PATH.test(entry)) {
+		return `${shellQuote(execPath)} ${shellQuote(resolveAny(entry))}`
+	}
+	if (!BUNFS_PATH.test(execPath)) {
+		return shellQuote(execPath)
 	}
 	return "kimchictl"
 }
