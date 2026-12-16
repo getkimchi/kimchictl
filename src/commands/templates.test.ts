@@ -346,6 +346,19 @@ describe("kimchictl templates create", () => {
 		expect(code).toBe(0)
 		expect(lines.join("\n")).toContain("quote text containing spaces")
 	})
+
+	it("keeps --files edit-only", async () => {
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			["create", "--name", "rust", "--files", ".config/app.json=app.json"],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code).toBe(2)
+		expect(errors.join("\n")).toContain("--files")
+		expect(calls).toEqual([])
+	})
 })
 
 describe("kimchictl template JSON file handling", () => {
@@ -516,6 +529,160 @@ describe("kimchictl templates edit", () => {
 		})
 	})
 
+	it("merges repeated --files entries while preserving other files and verbatim content", async () => {
+		const initial = {
+			...TEMPLATE_JSON,
+			spec: {
+				...TEMPLATE_JSON.spec,
+				files: { ".config/example.json": "old\n", ".config/keep.txt": "keep\n" },
+			},
+		}
+		const replacement = '{"enabled":false}\n'
+		const script = "#!/bin/sh\necho one\n\necho two\n"
+		const replacementPath = join(agentDir, "updated=config.json")
+		const scriptPath = join(agentDir, "setup.sh")
+		writeFileSync(replacementPath, replacement)
+		writeFileSync(scriptPath, script)
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			[
+				"edit",
+				TEMPLATE_JSON.id,
+				"--files",
+				`.config/example.json=${replacementPath}`,
+				"--files",
+				`scripts/setup.sh=${scriptPath}`,
+			],
+			recordedTemplateFetch([initial], calls),
+		)
+
+		expect(code, errors.join("\n")).toBe(0)
+		expect(patchBody(calls)).toEqual({
+			name: "rust",
+			description: "Rust workspace",
+			spec: {
+				...initial.spec,
+				files: {
+					".config/keep.txt": "keep\n",
+					".config/example.json": replacement,
+					"scripts/setup.sh": script,
+				},
+			},
+		})
+	})
+
+	it("uses the final --files value for duplicate sandbox paths", async () => {
+		const firstPath = join(agentDir, "first.txt")
+		const secondPath = join(agentDir, "second.txt")
+		writeFileSync(firstPath, "first\n")
+		writeFileSync(secondPath, "second\n")
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			[
+				"edit",
+				TEMPLATE_JSON.id,
+				"--files",
+				`.config/example.json=${firstPath}`,
+				"--files",
+				`.config/example.json=${secondPath}`,
+			],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code, errors.join("\n")).toBe(0)
+		expect(patchBody(calls)).toEqual({
+			name: "rust",
+			description: "Rust workspace",
+			spec: {
+				...TEMPLATE_JSON.spec,
+				files: { ...TEMPLATE_JSON.spec.files, ".config/example.json": "second\n" },
+			},
+		})
+	})
+
+	it.each([
+		{ label: "a missing separator", argument: ".config/app.json" },
+		{ label: "an empty sandbox path", argument: "=./app.json" },
+		{ label: "an empty local path", argument: ".config/app.json=" },
+		{ label: "a whitespace sandbox path", argument: "  =./app.json" },
+		{ label: "a whitespace local path", argument: ".config/app.json=  " },
+	])("rejects --files with $label before any API request", async ({ argument }) => {
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			["edit", TEMPLATE_JSON.id, "--files", argument],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code).toBe(2)
+		expect(errors).toEqual(["kimchictl templates edit: --files requires <sandbox-path>=<local-path>"])
+		expect(calls).toEqual([])
+	})
+
+	it("sanitizes unreadable --files errors and sends no API requests", async () => {
+		const marker = "HARMLESS_FILE_MARKER"
+		const validPath = join(agentDir, "valid.txt")
+		const missingPath = join(agentDir, "missing.txt")
+		writeFileSync(validPath, marker)
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			[
+				"edit",
+				TEMPLATE_JSON.id,
+				"--files",
+				`.config/valid.txt=${validPath}`,
+				"--files",
+				`.config/missing.txt=${missingPath}`,
+			],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code).toBe(2)
+		expect(errors).toEqual([`kimchictl templates edit: --files: cannot read ${missingPath}`])
+		expect(errors.join("\n")).not.toContain(marker)
+		expect(calls).toEqual([])
+	})
+
+	it("rejects invalid UTF-8 --files content before any API request", async () => {
+		const file = join(agentDir, "invalid-utf8.txt")
+		writeFileSync(file, Buffer.from([0x66, 0x80]))
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			["edit", TEMPLATE_JSON.id, "--files", `.config/example.json=${file}`],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code).toBe(2)
+		expect(errors).toEqual([`kimchictl templates edit: --files: cannot read ${file}`])
+		expect(calls).toEqual([])
+	})
+
+	it("preserves a UTF-8 BOM in --files content", async () => {
+		const file = join(agentDir, "bom.txt")
+		const contents = '\uFEFF{"enabled":true}'
+		writeFileSync(file, Buffer.from(contents, "utf-8"))
+		const calls: TemplateCall[] = []
+
+		const { code, errors } = await run(
+			["edit", TEMPLATE_JSON.id, "--files", `.config/example.json=${file}`],
+			recordedTemplateFetch([TEMPLATE_JSON], calls),
+		)
+
+		expect(code, errors.join("\n")).toBe(0)
+		expect(patchBody(calls)).toEqual({
+			name: TEMPLATE_JSON.name,
+			description: TEMPLATE_JSON.description,
+			spec: {
+				...TEMPLATE_JSON.spec,
+				files: { ...TEMPLATE_JSON.spec.files, ".config/example.json": contents },
+			},
+		})
+	})
+
 	it("clears a description explicitly", async () => {
 		const calls: TemplateCall[] = []
 
@@ -627,9 +794,21 @@ describe("kimchictl templates edit", () => {
 			args: ["edit", TEMPLATE_JSON.id, "--clear-egress", "--egress-allow", "example.com"],
 		},
 		{ label: "file plus inline flags", args: ["edit", TEMPLATE_JSON.id, "--file", "template.json", "--desc", "x"] },
+		{
+			label: "full file plus inline files",
+			args: ["edit", TEMPLATE_JSON.id, "--file", "template.json", "--files", ".config/app.json=app.json"],
+		},
+		{
+			label: "files plus clear files",
+			args: ["edit", TEMPLATE_JSON.id, "--files", ".config/app.json=app.json", "--clear-files"],
+		},
 	])("rejects $label before any API request", async ({ args }) => {
-		const { code } = await run(args, templateFetch([TEMPLATE_JSON]))
+		const calls: TemplateCall[] = []
+
+		const { code } = await run(args, recordedTemplateFetch([TEMPLATE_JSON], calls))
+
 		expect(code).toBe(2)
+		expect(calls).toEqual([])
 	})
 
 	it("returns a usage error for an unreadable init-script file without PATCH", async () => {
@@ -690,6 +869,7 @@ describe("kimchictl templates edit", () => {
 		expect(lines.join("\n")).toContain("preserve unspecified fields")
 		expect(lines.join("\n")).toContain("--file replaces")
 		expect(lines.join("\n")).toContain("--clear-archive-retention")
+		expect(lines.join("\n")).toContain("--files <path>=<src>")
 	})
 })
 

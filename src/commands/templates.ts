@@ -92,6 +92,7 @@ Inline (merged with current values):
   --egress-default-allow  Allow egress by default
   --egress-default-deny   Deny egress by default
   --init-script <script>  Boot script (or @file to read from file)
+  --files <path>=<src>   Add/replace file from local path (repeatable)
 
 Clear fields:
   --clear-desc
@@ -293,6 +294,7 @@ const INLINE_EDIT_FLAGS = [
 	"memory",
 	"storage",
 	"dep",
+	"files",
 	"egress-allow",
 	"egress-deny",
 	"egress-default-allow",
@@ -317,6 +319,7 @@ async function runTemplatesEdit(args: string[], deps: TemplatesDeps): Promise<nu
 		memory: { type: "string" },
 		storage: { type: "string" },
 		dep: { type: "string", multiple: true },
+		files: { type: "string", multiple: true },
 		"egress-allow": { type: "string", multiple: true },
 		"egress-deny": { type: "string", multiple: true },
 		"egress-default-allow": { type: "boolean" },
@@ -342,6 +345,7 @@ async function runTemplatesEdit(args: string[], deps: TemplatesDeps): Promise<nu
 
 	const file = validateEditFlags(values)
 	const fileInput = file ? readTemplateEditFile(file) : undefined
+	const fileUpdates = file ? undefined : readFilesFlag(values.files)
 	const credential = await resolveCredential(deps.env)
 	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
 	const template = await resolveWorkspaceTemplate(credential.bearer, positionals[0] ?? "", apiOptions, false)
@@ -352,7 +356,7 @@ async function runTemplatesEdit(args: string[], deps: TemplatesDeps): Promise<nu
 		)
 	}
 
-	const input = fileInput ?? buildInlineTemplateUpdate(template, values)
+	const input = fileInput ?? buildInlineTemplateUpdate(template, values, fileUpdates)
 	const updated = await updateWorkspaceTemplate(credential.bearer, template.id, input, apiOptions)
 	console.log(`✓ updated template ${updated.name || template.name}`)
 	return 0
@@ -388,6 +392,7 @@ function validateEditFlags(values: FlagValues): string | undefined {
 		["storage", "clear-storage"],
 		["dep", "clear-deps"],
 		["init-script", "clear-init-script"],
+		["files", "clear-files"],
 	] as const) {
 		if (values[setFlag] !== undefined && values[clearFlag] !== undefined) {
 			throw new UsageError(`kimchictl templates edit: --${setFlag} and --${clearFlag} are mutually exclusive`)
@@ -453,7 +458,34 @@ function readTemplateEditFile(file: string): UpdateTemplateInput {
 	}
 }
 
-function buildInlineTemplateUpdate(template: WorkspaceTemplate, values: FlagValues): UpdateTemplateInput {
+function readFilesFlag(value: FlagValues[string]): Record<string, string> | undefined {
+	if (value === undefined) return undefined
+
+	const entries = Array.isArray(value) ? value : []
+	const files: Array<[string, string]> = []
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+	for (const entry of entries) {
+		const separator = typeof entry === "string" ? entry.indexOf("=") : -1
+		const sandboxPath = separator >= 0 && typeof entry === "string" ? entry.slice(0, separator) : ""
+		const sourcePath = separator >= 0 && typeof entry === "string" ? entry.slice(separator + 1) : ""
+		if (sandboxPath.trim().length === 0 || sourcePath.trim().length === 0) {
+			throw new UsageError("kimchictl templates edit: --files requires <sandbox-path>=<local-path>")
+		}
+		try {
+			const bytes = readFileSync(resolve(sourcePath))
+			files.push([sandboxPath, decoder.decode(bytes)])
+		} catch {
+			throw new UsageError(`kimchictl templates edit: --files: cannot read ${sourcePath}`)
+		}
+	}
+	return Object.fromEntries(files)
+}
+
+function buildInlineTemplateUpdate(
+	template: WorkspaceTemplate,
+	values: FlagValues,
+	fileUpdates: Record<string, string> | undefined,
+): UpdateTemplateInput {
 	const spec: WorkspaceTemplateSpec = structuredClone(template.spec ?? {})
 	let description = template.description
 	if (values["clear-desc"]) description = ""
@@ -506,6 +538,7 @@ function buildInlineTemplateUpdate(template: WorkspaceTemplate, values: FlagValu
 		spec.initScript = readInitScript(values["init-script"], "kimchictl templates edit")
 	}
 	if (values["clear-files"]) spec.files = undefined
+	else if (fileUpdates) spec.files = { ...spec.files, ...fileUpdates }
 	if (values["clear-archive-retention"]) spec.archiveRetention = undefined
 
 	return {

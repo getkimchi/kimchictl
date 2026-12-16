@@ -47,6 +47,7 @@ kimchictl templates create --name python-data --cpu 2 --memory 4Gi --dep python 
 kimchictl templates list
 # Inline edit; preserves unspecified fields.
 kimchictl templates edit python-data --desc "Python data science"
+kimchictl templates edit python-data --files .config/app.json=./app.json
 kimchictl templates delete python-data
 kimchictl workspace create --template python-data
 ```
@@ -59,7 +60,7 @@ kimchictl templates get python-data --output json > template.json
 kimchictl templates edit python-data --file template.json
 ```
 
-`templates create` and `templates edit` accept JSON files with `--file`. Inline edits preserve unspecified fields. **`edit --file` replaces rather than merges the definition**, so omitted fields may be cleared.
+`templates create` and `templates edit` accept JSON files with `--file`. Inline edits preserve unspecified fields. Use repeatable `templates edit --files <sandbox-path>=<local-path>` to add or replace custom files from local UTF-8 files while preserving other entries. **`edit --file` replaces rather than merges the definition**, so omitted fields may be cleared.
 
 See `kimchictl templates <create|edit|delete> --help` for all options. Template edits and deletion do not change existing workspaces.
 
