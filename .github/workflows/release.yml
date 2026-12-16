@@ -150,6 +150,7 @@ jobs:
           # points at the release asset, not the branch, so it always matches
           # the binaries it downloads.
           cp scripts/install.sh dist-bin/install.sh
+          cp scripts/install.ps1 dist-bin/install.ps1
           ls -la dist-bin/
 
       - name: Capture asset checksums
