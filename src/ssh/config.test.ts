@@ -214,6 +214,35 @@ describe("resolveProxyCommandTarget", () => {
 		expect(resolveProxyCommandTarget("/opt/My App/kimchictl")).toBe('"/opt/My App/kimchictl"')
 		expect(resolveProxyCommandTarget("/usr/bin/node", "/opt/My App/cli.js")).toBe('/usr/bin/node "/opt/My App/cli.js"')
 	})
+
+	it("pins Windows compiled binaries by basename (backslash paths, .exe)", () => {
+		expect(resolveProxyCommandTarget("C:\\Users\\lache\\AppData\\Local\\Programs\\kimchictl\\kimchictl.exe")).toBe(
+			"C:\\Users\\lache\\AppData\\Local\\Programs\\kimchictl\\kimchictl.exe",
+		)
+		expect(resolveProxyCommandTarget("C:\\bin\\kimchictl-windows-x64.exe")).toBe("C:\\bin\\kimchictl-windows-x64.exe")
+	})
+
+	it("never points ssh at bun's virtual bunfs entry (B:\\~BUN on Windows)", () => {
+		// The reported breakage: compiled Windows binary — execPath is the real
+		// exe but argv[1] is the embedded virtual path, which the runtime branch
+		// used to stitch into ProxyCommand as kimchictl's first argument.
+		const exe = "C:\\Users\\lache\\AppData\\Local\\Programs\\kimchictl\\kimchictl.exe"
+		expect(resolveProxyCommandTarget(exe, "B:\\~BUN\\root\\kimchictl-windows-x64.exe")).toBe(exe)
+		// POSIX flavor of the same sentinel.
+		expect(resolveProxyCommandTarget("/opt/kct", "/$bunfs/root/cli.js")).toBe("/opt/kct")
+	})
+
+	it("falls back to the bare command when only virtual paths are known", () => {
+		expect(resolveProxyCommandTarget("B:\\~BUN\\root\\weird-name.exe", "B:\\~BUN\\root\\weird-name.exe")).toBe(
+			"kimchictl",
+		)
+	})
+
+	it("keeps runtime+entry under node.exe on Windows (quoted when spaced)", () => {
+		expect(resolveProxyCommandTarget("C:\\Program Files\\nodejs\\node.exe", "C:\\app\\dist\\cli.js")).toBe(
+			'"C:\\Program Files\\nodejs\\node.exe" C:\\app\\dist\\cli.js',
+		)
+	})
 })
 
 describe("resolveSshPaths", () => {

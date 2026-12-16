@@ -3,8 +3,11 @@ name: Release
 on:
   push:
     tags:
-      # Bare semver tags — same convention as kimchi-workflows.
+      # Semver tags — same convention as kimchi-workflows. A prerelease
+      # suffix (e.g. 0.0.31-beta.1) publishes a GitHub prerelease; npm and
+      # the Homebrew tap are skipped for those.
       - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-*"
 
 permissions:
   contents: write
@@ -35,7 +38,10 @@ jobs:
   # invalidates the signature, and the kernel kills badly-signed arm64
   # binaries outright (SIGKILL, exit 137) — see oven-sh/bun#7208. darwin-x64
   # is cross-compiled from the arm64 runner (bun targets are host-agnostic;
-  # codesign is not host-arch-sensitive).
+  # codesign is not host-arch-sensitive). windows-x64 is likewise
+  # cross-compiled from ubuntu — no Windows runner needed. Bun appends .exe
+  # to the outfile for Windows targets; the ext field keeps artifact and
+  # checksum paths exact.
   build:
     needs: checks
     strategy:
@@ -46,18 +52,27 @@ jobs:
             bun-target: bun-darwin-arm64
             runner: macos-15
             os: darwin
+            ext: ""
           - platform: darwin-x64
             bun-target: bun-darwin-x64
             runner: macos-15
             os: darwin
+            ext: ""
           - platform: linux-x64
             bun-target: bun-linux-x64
             runner: ubuntu-latest
             os: linux
+            ext: ""
           - platform: linux-arm64
             bun-target: bun-linux-arm64
             runner: ubuntu-24.04-arm
             os: linux
+            ext: ""
+          - platform: windows-x64
+            bun-target: bun-windows-x64
+            runner: ubuntu-latest
+            os: windows
+            ext: ".exe"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -100,7 +115,7 @@ jobs:
       - name: Compile binary
         run: >-
           bun build --compile --minify --target=${{ matrix.bun-target }} src/cli.ts
-          --outfile dist-bin/kimchictl-${{ matrix.platform }}
+          --outfile dist-bin/kimchictl-${{ matrix.platform }}${{ matrix.ext }}
 
       - name: Sign binary (macOS)
         if: matrix.os == 'darwin'
@@ -109,7 +124,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: kimchictl-${{ matrix.platform }}
-          path: dist-bin/kimchictl-${{ matrix.platform }}
+          path: dist-bin/kimchictl-${{ matrix.platform }}${{ matrix.ext }}
           if-no-files-found: error
 
   publish:
@@ -120,6 +135,7 @@ jobs:
       sha_darwin_x64: ${{ steps.shas.outputs.sha_darwin_x64 }}
       sha_linux_arm64: ${{ steps.shas.outputs.sha_linux_arm64 }}
       sha_linux_x64: ${{ steps.shas.outputs.sha_linux_x64 }}
+      sha_windows_x64: ${{ steps.shas.outputs.sha_windows_x64 }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -134,15 +150,20 @@ jobs:
           # points at the release asset, not the branch, so it always matches
           # the binaries it downloads.
           cp scripts/install.sh dist-bin/install.sh
+          cp scripts/install.ps1 dist-bin/install.ps1
           ls -la dist-bin/
 
       - name: Capture asset checksums
         id: shas
         run: |
           cd dist-bin
-          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-            key="sha_${platform//-/_}"
-            echo "${key}=$(sha256sum "kimchictl-${platform}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # Glob the binaries rather than listing platforms: windows assets end
+          # in .exe, and future platforms are picked up automatically.
+          for file in kimchictl-*; do
+            platform="${file#kimchictl-}"
+            key="${platform%.exe}"
+            key="sha_${key//-/_}"
+            echo "${key}=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           done
 
       - name: Publish GitHub Release
@@ -150,6 +171,9 @@ jobs:
         with:
           files: dist-bin/*
           generate_release_notes: true
+          # Prerelease tags (x.y.z-suffix) are marked as such, so install.sh's
+          # "latest" resolution and GitHub's latest-release API ignore them.
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   # Tokenless npm publish via trusted publishing (OIDC) — same model as
   # kimchi-workflows. The trusted publisher is registered per-package on
@@ -157,6 +181,9 @@ jobs:
   # secrets to create or rotate.
   npm:
     needs: publish
+    # Prereleases stay off npm (a prerelease version would still land in the
+    # `latest` dist-tag without an explicit --tag).
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -187,6 +214,8 @@ jobs:
   # release workflow, scoped to the tap repo only (no PAT).
   homebrew-tap:
     needs: publish
+    # The tap tracks stable releases only.
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
       - name: "Guard: tap deploy key configured"

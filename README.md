@@ -30,6 +30,16 @@ post-install, the formula offers the same SSH integration step.
 npm install -g @kimchi-dev/kimchictl
 ```
 
+### Windows
+
+```powershell
+irm https://github.com/getkimchi/kimchictl/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads `kimchictl-windows-x64.exe` (SHA-256–verified), installs it to `%LOCALAPPDATA%\Programs\kimchictl`, adds that dir to your user PATH, and configures the SSH integration. Pin a release with `$env:VERSION = "0.0.31"; irm https://github.com/getkimchi/kimchictl/releases/download/0.0.31/install.ps1 | iex`; override the install dir with `KIMCHICTL_INSTALL`.
+
+Alternatively, download the exe directly from the [latest release](https://github.com/getkimchi/kimchictl/releases/latest) — checksums ship alongside every release — or install the npm package. `kimchictl update` self-updates the binary in place.
+
 ## Getting started
 
 ```sh
