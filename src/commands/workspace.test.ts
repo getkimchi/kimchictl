@@ -920,6 +920,274 @@ describe("kimchictl workspace resume", () => {
 	})
 })
 
+// ---------------------------------------------------------------- update
+
+describe("kimchictl workspace update", () => {
+	it("resolves an alias, trims resources, and sends all configuration replacements", async () => {
+		let updateBody: unknown
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-1", userId: "user-7" })
+			}
+			if (method === "GET" && url.includes("/workspaces?"))
+				return jsonResponse({ items: [wsJson({ status: "SUSPENDED" })] })
+			if (method === "PATCH" && url.endsWith("/workspaces/11111111-2222-3333-4444-555555555555")) {
+				updateBody = JSON.parse(String(init?.body))
+				return jsonResponse(wsJson({ status: "SUSPENDED" }))
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code, lines, errors } = await run(
+			[
+				"update",
+				"bright-oak",
+				"--cpu",
+				"  750m  ",
+				"--memory",
+				"2Gi",
+				"--storage",
+				"30Gi",
+				"--idle-timeout",
+				"7200",
+				"--egress-allow",
+				"api.github.com",
+				"--egress-allow",
+				"*.example.com:443",
+				"--egress-deny",
+				"telemetry.example.com",
+				"--egress-default-allow",
+				"--secret",
+				"GITHUB_TOKEN=55555555-5555-5555-5555-555555555555",
+				"--secret",
+				"NPM_TOKEN=66666666-6666-6666-6666-666666666666",
+			],
+			fetch,
+		)
+
+		expect(code).toBe(0)
+		expect(errors).toEqual([])
+		expect(lines).toEqual(["✓ updated bright-oak-otter"])
+		expect(updateBody).toEqual({
+			organizationId: "org-1",
+			id: "11111111-2222-3333-4444-555555555555",
+			cpu: "750m",
+			memory: "2Gi",
+			pvcSize: "30Gi",
+			idleTimeout: "7200s",
+			egressPolicy: {
+				denyByDefault: false,
+				allowed: ["api.github.com", "*.example.com:443"],
+				denied: ["telemetry.example.com"],
+			},
+			secretReferences: {
+				secrets: {
+					mappings: {
+						GITHUB_TOKEN: "55555555-5555-5555-5555-555555555555",
+						NPM_TOKEN: "66666666-6666-6666-6666-666666666666",
+					},
+				},
+			},
+		})
+	})
+
+	it("explicitly fails closed when an egress list is replaced without a default flag", async () => {
+		let updateBody: unknown
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-1", userId: "user-7" })
+			}
+			if (method === "GET") return jsonResponse(wsJson({ status: "SUSPENDED" }))
+			if (method === "PATCH") {
+				updateBody = JSON.parse(String(init?.body))
+				return jsonResponse(wsJson({ status: "SUSPENDED" }))
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(
+			["update", "11111111-2222-3333-4444-555555555555", "--egress-allow", "api.github.com"],
+			fetch,
+		)
+
+		expect(code).toBe(0)
+		expect(updateBody).toEqual({
+			organizationId: "org-1",
+			id: "11111111-2222-3333-4444-555555555555",
+			egressPolicy: { denyByDefault: true, allowed: ["api.github.com"] },
+		})
+	})
+
+	it("supports a reboot-only update by UUID", async () => {
+		let updateBody: unknown
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-1", userId: "user-7" })
+			}
+			if (method === "GET" && url.endsWith("/workspaces/11111111-2222-3333-4444-555555555555")) {
+				return jsonResponse(wsJson())
+			}
+			if (method === "PATCH" && url.endsWith("/workspaces/11111111-2222-3333-4444-555555555555")) {
+				updateBody = JSON.parse(String(init?.body))
+				return jsonResponse(wsJson())
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code, lines } = await run(["update", "11111111-2222-3333-4444-555555555555", "--reboot"], fetch)
+
+		expect(code).toBe(0)
+		expect(lines).toEqual(["✓ updated bright-oak-otter"])
+		expect(updateBody).toEqual({
+			organizationId: "org-1",
+			id: "11111111-2222-3333-4444-555555555555",
+			reboot: true,
+		})
+	})
+
+	it("can disable idle hibernation, clear secrets, and replace egress with deny-all", async () => {
+		let updateBody: unknown
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-1", userId: "user-7" })
+			}
+			if (method === "GET") return jsonResponse(wsJson({ status: "SUSPENDED" }))
+			if (method === "PATCH") {
+				updateBody = JSON.parse(String(init?.body))
+				return jsonResponse(wsJson({ status: "SUSPENDED" }))
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(
+			[
+				"update",
+				"11111111-2222-3333-4444-555555555555",
+				"--idle-timeout",
+				"0",
+				"--clear-secrets",
+				"--egress-default-deny",
+			],
+			fetch,
+		)
+
+		expect(code).toBe(0)
+		expect(updateBody).toEqual({
+			organizationId: "org-1",
+			id: "11111111-2222-3333-4444-555555555555",
+			idleTimeout: "0s",
+			secretReferences: { noSecrets: {} },
+			egressPolicy: { denyByDefault: true },
+		})
+	})
+
+	it.each([
+		{
+			name: "no target",
+			args: ["update", "--cpu", "2"],
+			message: "expected exactly one workspace name",
+		},
+		{
+			name: "extra target",
+			args: ["update", "one", "two", "--cpu", "2"],
+			message: "expected exactly one workspace name",
+		},
+		{
+			name: "no changes",
+			args: ["update", "bright-oak-otter"],
+			message: "no changes specified",
+		},
+		{
+			name: "both egress defaults",
+			args: ["update", "bright-oak-otter", "--egress-default-allow", "--egress-default-deny"],
+			message: "mutually exclusive",
+		},
+		{
+			name: "set and clear secrets",
+			args: ["update", "bright-oak-otter", "--secret", "TOKEN=secret-id", "--clear-secrets"],
+			message: "mutually exclusive",
+		},
+		{
+			name: "empty resource",
+			args: ["update", "bright-oak-otter", "--cpu", " "],
+			message: "requires a non-empty value",
+		},
+		{
+			name: "empty egress destination",
+			args: ["update", "bright-oak-otter", "--egress-allow", " "],
+			message: "requires non-empty destinations",
+		},
+		{
+			name: "malformed secret mapping",
+			args: ["update", "bright-oak-otter", "--secret", "token=secret-id"],
+			message: "uppercase environment variable",
+		},
+		{
+			name: "duplicate secret mapping",
+			args: [
+				"update",
+				"bright-oak-otter",
+				"--secret",
+				"GITHUB_TOKEN=secret-id-a",
+				"--secret",
+				"GITHUB_TOKEN=secret-id-b",
+			],
+			message: "duplicate --secret mapping for GITHUB_TOKEN",
+		},
+	])("rejects $name before making requests", async ({ args, message }) => {
+		const { code, errors } = await run(args, apiFetch([]))
+
+		expect(code).toBe(2)
+		expect(errors.some((line) => line.includes(message))).toBe(true)
+	})
+
+	it.each(["abc", "-1", "1.5", "3599", "3153600001"])(
+		"rejects invalid idle timeout %s before making requests",
+		async (timeout) => {
+			const { code, errors } = await run(["update", "bright-oak-otter", "--idle-timeout", timeout], apiFetch([]))
+
+			expect(code).toBe(2)
+			expect(errors.some((line) => line.includes("--idle-timeout"))).toBe(true)
+		},
+	)
+
+	it("does not print success when the API rejects the update", async () => {
+		const fetch = apiFetch([
+			{
+				method: "GET",
+				match: /\/workspaces\/11111111-2222-3333-4444-555555555555$/,
+				respond: () => jsonResponse(wsJson({ status: "SUSPENDED" })),
+			},
+			{
+				method: "PATCH",
+				match: /\/workspaces\/11111111-2222-3333-4444-555555555555$/,
+				respond: () => jsonResponse({ message: "workspace PVC size cannot be shrunk" }, 400),
+			},
+		])
+
+		const { code, lines, errors } = await run(
+			["update", "11111111-2222-3333-4444-555555555555", "--storage", "1Gi"],
+			fetch,
+		)
+
+		expect(code).toBe(1)
+		expect(lines).toEqual([])
+		expect(errors.some((line) => line.includes("workspace PVC size cannot be shrunk"))).toBe(true)
+	})
+
+	it("prints update-specific help without making requests", async () => {
+		const { code, lines } = await run(["update", "--help"], apiFetch([]))
+
+		expect(code).toBe(0)
+		expect(lines.join("\n")).toContain("Updating an ACTIVE workspace requires")
+		expect(lines.join("\n")).toContain("replaces the entire egress policy")
+	})
+})
+
 // ---------------------------------------------------------------- delete
 
 describe("kimchictl workspace delete", () => {
@@ -1040,6 +1308,12 @@ describe("kimchictl workspace EU control-plane routing", () => {
 			methods: ["GET"],
 		},
 		{
+			name: "update",
+			args: ["update", workspaceId, "--reboot"],
+			status: "ACTIVE",
+			methods: ["GET", "PATCH"],
+		},
+		{
 			name: "delete",
 			args: ["delete", "--force", workspaceId],
 			status: "ACTIVE",
@@ -1065,6 +1339,7 @@ describe("kimchictl workspace EU control-plane routing", () => {
 			if (method === "GET" && url.endsWith(`/workspaces/${workspaceId}`)) {
 				return jsonResponse(wsJson({ status }))
 			}
+			if (method === "PATCH") return jsonResponse(wsJson({ status }))
 			if (method === "DELETE" || method === "POST") return jsonResponse({})
 			throw new Error(`unexpected request: ${method} ${url}`)
 		})

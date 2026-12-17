@@ -227,6 +227,67 @@ export async function createWorkspace(apiKey: string, options: CreateWorkspaceOp
 	return mapWorkspace(data, endpoint)
 }
 
+export type WorkspaceSecretReferences =
+	| { noSecrets: Record<string, never> }
+	| { secrets: { mappings: Record<string, string> } }
+
+/** Mutable workspace configuration accepted by the PATCH endpoint. Omitted fields stay unchanged. */
+export interface UpdateWorkspaceInput {
+	cpu?: string
+	memory?: string
+	pvcSize?: string
+	secretReferences?: WorkspaceSecretReferences
+	egressPolicy?: {
+		denyByDefault?: boolean
+		allowed?: string[]
+		denied?: string[]
+	}
+	/** Protobuf JSON duration, for example "7200s". "0s" disables automatic hibernation. */
+	idleTimeout?: string
+	/** Required when changing an ACTIVE workspace; also valid as the only requested operation. */
+	reboot?: boolean
+}
+
+export async function updateWorkspace(
+	apiKey: string,
+	id: string,
+	input: UpdateWorkspaceInput,
+	options?: WorkspaceCommandOptions,
+): Promise<Workspace> {
+	const fetchImpl = options?.fetch ?? globalThis.fetch
+	const endpoint = resolveEndpoint(options)
+	const orgId = await resolveOrgId(apiKey, options)
+
+	// UpdateWorkspaceRequest uses body: "*", so its OpenAPI schema requires the
+	// path identifiers in the JSON body too. The gateway overwrites both from the
+	// URL; sending them keeps the request compatible with generated clients.
+	const body: Record<string, unknown> = { organizationId: orgId, id }
+	if (input.cpu !== undefined) body.cpu = input.cpu
+	if (input.memory !== undefined) body.memory = input.memory
+	if (input.pvcSize !== undefined) body.pvcSize = input.pvcSize
+	if (input.secretReferences !== undefined) body.secretReferences = input.secretReferences
+	if (input.egressPolicy !== undefined) body.egressPolicy = input.egressPolicy
+	if (input.idleTimeout !== undefined) body.idleTimeout = input.idleTimeout
+	if (input.reboot !== undefined) body.reboot = input.reboot
+
+	const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(id)}`
+	const resp = await fetchWithTimeout(
+		url,
+		{
+			method: "PATCH",
+			headers: authHeaders(apiKey, orgId, { "Content-Type": "application/json" }),
+			body: JSON.stringify(body),
+		},
+		fetchImpl,
+		30_000,
+		options?.signal,
+	)
+	await checkResponse(resp, url)
+
+	const data: unknown = await resp.json().catch(() => undefined)
+	return mapWorkspace(data, endpoint)
+}
+
 export async function deleteWorkspace(apiKey: string, id: string, options?: WorkspaceCommandOptions): Promise<void> {
 	const fetchImpl = options?.fetch ?? globalThis.fetch
 	const endpoint = resolveEndpoint(options)
