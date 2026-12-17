@@ -12,6 +12,8 @@ import {
 	createWorkspace,
 	deleteWorkspace,
 	listWorkspaces,
+	type UpdateWorkspaceInput,
+	updateWorkspace,
 	type Workspace,
 } from "../api/workspaces.js"
 import { resolveWebAppUrl } from "../auth/browser-login.js"
@@ -46,6 +48,7 @@ Verbs:
   create   Create a workspace (server generates the alias)
   list     List workspaces  (alias: ls)
   get      Show workspace details
+  update   Update workspace configuration
   delete   Delete a workspace  (alias: rm)
   suspend  Suspend (hibernate) a workspace
   resume   Resume a suspended workspace (waits for ACTIVE)
@@ -65,6 +68,19 @@ Create options:
   --no-wait                  Skip waiting for ACTIVE
   --timeout <seconds>        Wait timeout (default 60)
 
+Update options:
+  --cpu <qty>                CPU request (e.g. "500m", "2")
+  --memory <qty>             Memory request (e.g. "1Gi", "512Mi")
+  --storage <qty>            PVC size (cannot be shrunk)
+  --idle-timeout <seconds>   Auto-hibernation timeout; 0 disables it
+  --egress-allow <dest>      Replace allowed destinations (repeatable)
+  --egress-deny <dest>       Replace denied destinations (repeatable)
+  --egress-default-allow     Allow egress by default
+  --egress-default-deny      Deny egress by default
+  --secret <ENV=UUID>        Secret reference for replacement map (repeatable)
+  --clear-secrets            Clear all secret references
+  --reboot                   Apply changes and restart an ACTIVE workspace
+
 Options:
   --help   Show this help`
 
@@ -79,6 +95,8 @@ export async function runWorkspace(args: string[], deps: WorkspaceDeps = {}): Pr
 			return runList(rest, deps)
 		case "get":
 			return runGet(rest, deps)
+		case "update":
+			return runWorkspaceUpdate(rest, deps)
 		case "delete":
 		case "rm":
 			return runDelete(rest, deps)
@@ -384,6 +402,161 @@ Options:
 	const color = deps.color ?? process.stdout.isTTY === true
 	for (const line of renderWorkspaceCard(workspace, deps.env, color, now)) console.log(line)
 	return 0
+}
+
+// ---------------------------------------------------------------- update
+
+const UPDATE_USAGE = `Usage:
+  kimchictl workspace update <name> [options]
+
+Updates a SUSPENDED workspace in place. Updating an ACTIVE workspace requires
+--reboot, which applies the changes and immediately requests a restart.
+
+Options:
+  --cpu <qty>                CPU request (e.g. "500m", "2")
+  --memory <qty>             Memory request (e.g. "1Gi", "512Mi")
+  --storage <qty>            PVC size (cannot be shrunk)
+  --idle-timeout <seconds>   Auto-hibernation timeout: 0 or 3600-3153600000
+  --egress-allow <dest>      Replace allowed destinations (repeatable)
+  --egress-deny <dest>       Replace denied destinations (repeatable)
+  --egress-default-allow     Allow egress by default
+  --egress-default-deny      Deny egress by default
+  --secret <ENV=UUID>        Secret reference for replacement map (repeatable)
+  --clear-secrets            Clear all secret references
+  --reboot                   Apply changes and restart an ACTIVE workspace
+  --help                     Show this help
+
+Any egress flag replaces the entire egress policy; omitted lists are cleared.
+Egress is deny-by-default unless --egress-default-allow is explicitly set.
+Secret flags replace the entire environment-variable-to-secret-ID mapping.`
+
+async function runWorkspaceUpdate(args: string[], deps: WorkspaceDeps): Promise<number> {
+	const { values, positionals } = parseFlags("workspace update", args, {
+		cpu: { type: "string" },
+		memory: { type: "string" },
+		storage: { type: "string" },
+		"idle-timeout": { type: "string" },
+		"egress-allow": { type: "string", multiple: true },
+		"egress-deny": { type: "string", multiple: true },
+		"egress-default-allow": { type: "boolean" },
+		"egress-default-deny": { type: "boolean" },
+		secret: { type: "string", multiple: true },
+		"clear-secrets": { type: "boolean" },
+		reboot: { type: "boolean" },
+	})
+	if (values.help) {
+		console.log(UPDATE_USAGE)
+		return 0
+	}
+	if (positionals.length !== 1) {
+		throw new UsageError("kimchictl workspace update: expected exactly one workspace name")
+	}
+	if (values["egress-default-allow"] && values["egress-default-deny"]) {
+		throw new UsageError(
+			"kimchictl workspace update: --egress-default-allow and --egress-default-deny are mutually exclusive",
+		)
+	}
+	if (values["clear-secrets"] && values.secret !== undefined) {
+		throw new UsageError("kimchictl workspace update: --secret and --clear-secrets are mutually exclusive")
+	}
+
+	const input: UpdateWorkspaceInput = {}
+	for (const [flag, field] of [
+		["cpu", "cpu"],
+		["memory", "memory"],
+		["storage", "pvcSize"],
+	] as const) {
+		if (values[flag] !== undefined) input[field] = requiredUpdateString(values[flag], flag)
+	}
+
+	const idleTimeout = parseIdleTimeout(values["idle-timeout"])
+	if (idleTimeout !== undefined) input.idleTimeout = idleTimeout
+
+	const hasEgressUpdate = ["egress-allow", "egress-deny", "egress-default-allow", "egress-default-deny"].some(
+		(flag) => values[flag] !== undefined,
+	)
+	if (hasEgressUpdate) {
+		input.egressPolicy = {
+			// Keep the API's fail-closed default explicit on the wire. Default-allow
+			// is a deliberate choice, never a side effect of another egress edit.
+			denyByDefault: values["egress-default-allow"] !== true,
+			...(values["egress-allow"] !== undefined
+				? { allowed: updateStringArray(values["egress-allow"], "egress-allow") }
+				: {}),
+			...(values["egress-deny"] !== undefined
+				? { denied: updateStringArray(values["egress-deny"], "egress-deny") }
+				: {}),
+		}
+	}
+
+	if (values["clear-secrets"]) {
+		input.secretReferences = { noSecrets: {} }
+	} else if (values.secret !== undefined) {
+		input.secretReferences = { secrets: { mappings: parseSecretMappings(values.secret) } }
+	}
+	if (values.reboot === true) input.reboot = true
+
+	if (Object.keys(input).length === 0) {
+		throw new UsageError("kimchictl workspace update: no changes specified — use update flags or --reboot")
+	}
+
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	// Accepts a UUID, full alias, or alias prefix (see api/resolver.ts).
+	const workspace = await resolveWorkspace(credential.bearer, positionals[0] ?? "", apiOptions)
+	const updated = await updateWorkspace(credential.bearer, workspace.id, input, apiOptions)
+	console.log(`✓ updated ${updated.alias}`)
+	return 0
+}
+
+function requiredUpdateString(value: unknown, flag: string): string {
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw new UsageError(`kimchictl workspace update: --${flag} requires a non-empty value`)
+	}
+	return value.trim()
+}
+
+function updateStringArray(value: unknown, flag: string): string[] {
+	const entries = Array.isArray(value) ? value : []
+	if (entries.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) {
+		throw new UsageError(`kimchictl workspace update: --${flag} requires non-empty destinations`)
+	}
+	return entries.filter((entry): entry is string => typeof entry === "string")
+}
+
+function parseSecretMappings(value: unknown): Record<string, string> {
+	const entries = Array.isArray(value) ? value : []
+	const mappings: Array<[string, string]> = []
+	const environments = new Set<string>()
+	for (const entry of entries) {
+		const separator = typeof entry === "string" ? entry.indexOf("=") : -1
+		const environment = separator >= 0 && typeof entry === "string" ? entry.slice(0, separator) : ""
+		const secretId = separator >= 0 && typeof entry === "string" ? entry.slice(separator + 1) : ""
+		if (!/^[A-Z_][A-Z0-9_]*$/.test(environment) || secretId.trim().length === 0) {
+			throw new UsageError(
+				"kimchictl workspace update: --secret requires <ENV_VAR>=<secret-id> with an uppercase environment variable",
+			)
+		}
+		if (environments.has(environment)) {
+			throw new UsageError(`kimchictl workspace update: duplicate --secret mapping for ${environment}`)
+		}
+		environments.add(environment)
+		mappings.push([environment, secretId])
+	}
+	return Object.fromEntries(mappings)
+}
+
+function parseIdleTimeout(value: unknown): string | undefined {
+	if (value === undefined) return undefined
+	const raw = typeof value === "string" ? value : ""
+	if (!/^\d+$/.test(raw)) {
+		throw new UsageError("kimchictl workspace update: --idle-timeout must be a whole number of seconds")
+	}
+	const seconds = Number(raw)
+	if (!Number.isSafeInteger(seconds) || (seconds !== 0 && (seconds < 3600 || seconds > 3_153_600_000))) {
+		throw new UsageError("kimchictl workspace update: --idle-timeout must be 0 or between 3600 and 3153600000 seconds")
+	}
+	return `${seconds}s`
 }
 
 // ---------------------------------------------------------------- delete

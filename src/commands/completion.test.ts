@@ -17,7 +17,17 @@ describe("kimchictl completion", () => {
 
 		expect(code).toBe(0)
 		const script = lines.join("\n")
-		for (const name of ["login", "workspace", "ssh", "forward", "update"]) {
+		for (const name of [
+			"login",
+			"workspace",
+			"ssh",
+			"forward",
+			"update",
+			"--idle-timeout",
+			"--secret",
+			"--clear-secrets",
+			"--reboot",
+		]) {
 			expect(script).toContain(name)
 		}
 	})

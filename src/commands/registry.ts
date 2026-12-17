@@ -29,7 +29,7 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "whoami", summary: "Show the authenticated user", run: guardCommand(runWhoami) },
 	{
 		name: "workspace",
-		summary: "Manage remote workspaces (create/list/get/delete)",
+		summary: "Manage remote workspaces (create/list/get/update/delete)",
 		run: guardCommand(runWorkspace),
 	},
 	{ name: "ws", summary: "Alias for workspace", hidden: true, run: guardCommand(runWorkspace) },

@@ -99,6 +99,7 @@ kimchictl whoami                      Show the logged-in account and auth source
 kimchictl workspace create [--desc "..."] [--no-wait]
 kimchictl workspace list [--all] [--output table|json]      (alias: ws)   Lists your workspaces; --all adds teammates'
 kimchictl workspace get <name>
+kimchictl workspace update <name> [update flags] [--reboot]   Update configuration (ACTIVE requires --reboot)
 kimchictl workspace delete <name> [--force]
 kimchictl workspace suspend <name>                  Hibernate a workspace
 kimchictl workspace resume <name> [--no-wait] [--timeout <seconds>]  Wake a suspended workspace (waits for ACTIVE)
@@ -119,6 +120,8 @@ kimchictl version                     Print the version
 ```
 
 `workspace create` prints progress, the connect commands, and finally the alias as the last stdout line — capture it with `kimchictl workspace create | tail -1`.
+
+`workspace update` changes resources, egress, secret references, or the idle timeout on a suspended workspace. Updating an active workspace requires `--reboot`, which requests a restart after applying the changes. Use `--idle-timeout 0` to disable automatic hibernation; positive values are seconds (minimum 3600). PVC storage cannot be shrunk. Any egress flag replaces the complete egress policy, with deny-by-default enforced unless `--egress-default-allow` is explicitly set; the secret flags replace the complete secret mapping. See `kimchictl workspace update --help` for all flags.
 
 `workspace resume` waits for ACTIVE (bounded by `--timeout <seconds>`, default 60) and exits non-zero when the workspace isn't active by the deadline, so `kimchictl workspace resume <name> && kimchictl ssh <name>` won't proceed against a workspace that isn't ready.
 
