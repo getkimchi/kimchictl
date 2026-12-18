@@ -348,6 +348,7 @@ Options:
 	const now = deps.now?.() ?? new Date()
 	const rows = workspaces.map((w) => [
 		w.description.trim() ? w.description : w.alias,
+		w.id,
 		w.status,
 		w.cluster,
 		w.templateName || "-",
@@ -357,7 +358,7 @@ Options:
 		formatBytes(w.pvcSizeBytes),
 		w.uri ?? "",
 	])
-	console.log(formatTable(["NAME", "STATUS", "CLUSTER", "TEMPLATE", "AGE", "CPU", "RAM", "PVC", "URI"], rows))
+	console.log(formatTable(["NAME", "ID", "STATUS", "CLUSTER", "TEMPLATE", "AGE", "CPU", "RAM", "PVC", "URI"], rows))
 	return 0
 }
 
