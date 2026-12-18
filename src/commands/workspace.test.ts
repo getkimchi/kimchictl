@@ -365,11 +365,13 @@ describe("kimchictl workspace list", () => {
 		expect(code).toBe(0)
 		// formatTable prints the whole table as one console call.
 		const table = lines[0]?.split("\n") ?? []
-		expect(table[0]).toMatch(/^NAME\s+STATUS\s+CLUSTER\s+TEMPLATE\s+AGE\s+CPU\s+RAM\s+PVC\s+URI$/)
+		expect(table[0]).toMatch(/^NAME\s+ID\s+STATUS\s+CLUSTER\s+TEMPLATE\s+AGE\s+CPU\s+RAM\s+PVC\s+URI$/)
 		expect(table[1]).toMatch(
-			/^api work\s+active\s+krep-us\s+-\s+3h\s+2\s+4Gi\s+20Gi\s+bright-oak-otter\.remote\.kimchi\.dev$/,
+			/^api work\s+11111111-2222-3333-4444-555555555555\s+active\s+krep-us\s+-\s+3h\s+2\s+4Gi\s+20Gi\s+bright-oak-otter\.remote\.kimchi\.dev$/,
 		)
-		expect(table[2]).toMatch(/^demo\s+suspended\s+krep-us\s+-\s+2d\s+-\s+-\s+-\s+demo\.remote\.kimchi\.dev$/)
+		expect(table[2]).toMatch(
+			/^demo\s+11111111-2222-3333-4444-555555555555\s+suspended\s+krep-us\s+-\s+2d\s+-\s+-\s+-\s+demo\.remote\.kimchi\.dev$/,
+		)
 		expect(table).toHaveLength(3)
 	})
 
@@ -380,7 +382,7 @@ describe("kimchictl workspace list", () => {
 		expect(JSON.parse(jsonRun.lines.join(""))).toEqual([])
 
 		const tableRun = await run(["list"], fetch)
-		expect(tableRun.lines).toEqual(["NAME  STATUS  CLUSTER  TEMPLATE  AGE  CPU  RAM  PVC  URI"])
+		expect(tableRun.lines).toEqual(["NAME  ID  STATUS  CLUSTER  TEMPLATE  AGE  CPU  RAM  PVC  URI"])
 	})
 
 	it("rejects an unsupported output flavor", async () => {
