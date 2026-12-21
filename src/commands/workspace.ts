@@ -194,9 +194,10 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 	const egressDenied = (Array.isArray(values["egress-deny"]) ? values["egress-deny"] : []).filter(
 		(d): d is string => typeof d === "string" && d.length > 0,
 	)
-	const denyByDefault = values["egress-default-deny"] === true
-	const hasEgressDefaultFlags =
-		values["egress-default-allow"] !== undefined || values["egress-default-deny"] !== undefined
+	const egressDefaultAllow = values["egress-default-allow"] === true
+	const egressDefaultDeny = values["egress-default-deny"] === true
+	const denyByDefault = egressDefaultDeny
+	const hasEgressDefaultFlags = egressDefaultAllow || egressDefaultDeny
 	const initScriptRaw = typeof values["init-script"] === "string" ? values["init-script"] : undefined
 
 	// @file syntax for --init-script: read the script from a file.
