@@ -63,7 +63,8 @@ Create options:
   --dep <tool>               CLI tool to install (repeatable, e.g. --dep jq --dep node@22)
   --egress-allow <dest>      Allow egress destination (repeatable)
   --egress-deny <dest>       Deny egress destination (repeatable)
-  --egress-default-allow     Default-allow egress (instead of deny-by-default)
+  --egress-default-allow     Allow egress by default (default)
+  --egress-default-deny      Deny egress by default
   --init-script <script>     Boot script (or @file to read from file)
   --no-wait                  Skip waiting for ACTIVE
   --timeout <seconds>        Wait timeout (default 60)
@@ -132,7 +133,8 @@ Options:
   --dep <tool>               CLI tool to install (repeatable, e.g. --dep jq --dep node@22)
   --egress-allow <dest>      Allow egress destination (repeatable)
   --egress-deny <dest>       Deny egress destination (repeatable)
-  --egress-default-allow     Default-allow egress (instead of deny-by-default)
+  --egress-default-allow     Allow egress by default (default)
+  --egress-default-deny      Deny egress by default
   --init-script <script>     Boot script (or @file to read from file)
   --no-wait                  Skip waiting for ACTIVE
   --timeout <seconds>        Wait timeout (default 60)
@@ -150,6 +152,7 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 		"egress-allow": { type: "string", multiple: true },
 		"egress-deny": { type: "string", multiple: true },
 		"egress-default-allow": { type: "boolean" },
+		"egress-default-deny": { type: "boolean" },
 		"init-script": { type: "string" },
 		"no-wait": { type: "boolean" },
 		timeout: { type: "string", default: "60" },
@@ -161,6 +164,11 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 	if (positionals.length > 0) {
 		throw new UsageError(
 			"kimchictl workspace create: unexpected positional argument (workspaces are named by the server)",
+		)
+	}
+	if (values["egress-default-allow"] && values["egress-default-deny"]) {
+		throw new UsageError(
+			"kimchictl workspace create: --egress-default-allow and --egress-default-deny are mutually exclusive",
 		)
 	}
 
@@ -186,7 +194,9 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 	const egressDenied = (Array.isArray(values["egress-deny"]) ? values["egress-deny"] : []).filter(
 		(d): d is string => typeof d === "string" && d.length > 0,
 	)
-	const egressDefaultAllow = values["egress-default-allow"] === true
+	const denyByDefault = values["egress-default-deny"] === true
+	const hasEgressDefaultFlags =
+		values["egress-default-allow"] !== undefined || values["egress-default-deny"] !== undefined
 	const initScriptRaw = typeof values["init-script"] === "string" ? values["init-script"] : undefined
 
 	// @file syntax for --init-script: read the script from a file.
@@ -209,7 +219,7 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 		dependencies.length > 0 ||
 		egressAllowed.length > 0 ||
 		egressDenied.length > 0 ||
-		egressDefaultAllow ||
+		hasEgressDefaultFlags ||
 		initScript !== undefined
 
 	// Mutual exclusion: template fields and spec parameters cannot coexist
@@ -223,22 +233,19 @@ async function runCreate(args: string[], deps: WorkspaceDeps): Promise<number> {
 		throw new UsageError("kimchictl workspace create: --template and --template-id are mutually exclusive")
 	}
 
-	const spec: CreateWorkspaceSpec | undefined = hasSpec
-		? {
-				...(Object.keys(resources).length > 0 ? { resources } : {}),
-				...(dependencies.length > 0 ? { dependencies } : {}),
-				...(egressAllowed.length > 0 || egressDenied.length > 0 || egressDefaultAllow
-					? {
-							egressPolicy: {
-								...(egressDefaultAllow ? { denyByDefault: false } : {}),
-								...(egressAllowed.length > 0 ? { allowed: egressAllowed } : {}),
-								...(egressDenied.length > 0 ? { denied: egressDenied } : {}),
-							},
-						}
-					: {}),
-				...(initScript !== undefined ? { initScript } : {}),
-			}
-		: undefined
+	const spec: CreateWorkspaceSpec | undefined =
+		templateName || templateId
+			? undefined
+			: {
+					...(Object.keys(resources).length > 0 ? { resources } : {}),
+					...(dependencies.length > 0 ? { dependencies } : {}),
+					egressPolicy: {
+						denyByDefault,
+						...(egressAllowed.length > 0 ? { allowed: egressAllowed } : {}),
+						...(egressDenied.length > 0 ? { denied: egressDenied } : {}),
+					},
+					...(initScript !== undefined ? { initScript } : {}),
+				}
 
 	const credential = await resolveCredential(deps.env)
 	const key = credential.bearer

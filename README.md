@@ -119,7 +119,7 @@ kimchictl completion <bash|zsh|fish>  Print shell completions
 kimchictl version                     Print the version
 ```
 
-`workspace create` prints progress, the connect commands, and finally the alias as the last stdout line — capture it with `kimchictl workspace create | tail -1`.
+`workspace create` prints progress, the connect commands, and finally the alias as the last stdout line — capture it with `kimchictl workspace create | tail -1`. Direct workspace creation allows egress by default; use `--egress-default-deny` to deny egress by default and `--egress-allow` to permit specific destinations. Workspaces created with `--template` or `--template-id` retain the template's egress policy.
 
 `workspace update` changes resources, egress, secret references, or the idle timeout on a suspended workspace. Updating an active workspace requires `--reboot`, which requests a restart after applying the changes. Use `--idle-timeout 0` to disable automatic hibernation; positive values are seconds (minimum 3600). PVC storage cannot be shrunk. Any egress flag replaces the complete egress policy, with deny-by-default enforced unless `--egress-default-allow` is explicitly set; the secret flags replace the complete secret mapping. See `kimchictl workspace update --help` for all flags.
 
