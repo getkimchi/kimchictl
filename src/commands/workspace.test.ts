@@ -1523,13 +1523,22 @@ describe("kimchictl workspace restore", () => {
 		expect(errors.join("\n")).toContain("was not found")
 	})
 
-	it("does not discard a template or print success when lookup or creation fails", async () => {
+	it("keeps the template and restores when its lookup fails", async () => {
 		const lookup = await restoreCall({ templateStatus: 500 })
-		expect(lookup.code).toBe(1)
-		expect(lookup.createCalls).toBe(0)
-		expect(lookup.lines).toEqual([])
 
+		expect(lookup.code).toBe(0)
+		expect(lookup.errors).toEqual([])
+		expect(lookup.createCalls).toBe(1)
+		expect(lookup.createBody).toMatchObject({
+			templateId: "tpl-1",
+			spec: { snapshotId: "snap-1" },
+		})
+		expect(lookup.createBody?.spec).not.toHaveProperty("resources")
+	})
+
+	it("does not print success when restore creation fails", async () => {
 		const create = await restoreCall({ createStatus: 400 })
+
 		expect(create.code).toBe(1)
 		expect(create.lines).toEqual([])
 		expect(create.errors.join("\n")).toContain("restore rejected")

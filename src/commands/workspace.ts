@@ -819,13 +819,12 @@ async function runRestore(args: string[], deps: WorkspaceDeps): Promise<number> 
 		throw new RemoteNetworkError(`Backup "${backupId}" is ${selected.status}; only ready backups can be restored`)
 	}
 
-	let useTemplate = false
+	let useTemplate = Boolean(source.templateId)
 	if (source.templateId) {
 		try {
 			await getWorkspaceTemplate(key, source.templateId, apiOptions)
-			useTemplate = true
 		} catch (err) {
-			if (!(err instanceof RemoteAuthError && err.statusCode === 404)) throw err
+			if (err instanceof RemoteAuthError && err.statusCode === 404) useTemplate = false
 		}
 	}
 
