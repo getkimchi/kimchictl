@@ -288,6 +288,23 @@ describe("kimchictl workspace create", () => {
 		expect(body).toMatchObject({ spec: { egressPolicy: { denyByDefault: false } } })
 	})
 
+	it.each([
+		{
+			name: "--egress-allow",
+			args: ["--egress-allow", "api.github.com"],
+			egressPolicy: { allowed: ["api.github.com"] },
+		},
+		{
+			name: "--egress-deny",
+			args: ["--egress-deny", "telemetry.example.com"],
+			egressPolicy: { denied: ["telemetry.example.com"] },
+		},
+	])("allows egress by default with only $name", async ({ args, egressPolicy }) => {
+		const body = await createBody(args)
+
+		expect(body).toMatchObject({ spec: { egressPolicy: { denyByDefault: false, ...egressPolicy } } })
+	})
+
 	it("supports opting out with --egress-default-deny", async () => {
 		const body = await createBody(["--egress-default-deny"])
 
@@ -301,11 +318,22 @@ describe("kimchictl workspace create", () => {
 		expect(errors.some((line) => line.includes("mutually exclusive"))).toBe(true)
 	})
 
-	it("sends templateName to the API without overriding its egress policy", async () => {
-		const body = await createBody(["--template", "rust"])
+	it.each([
+		{
+			name: "templateName",
+			args: ["--template", "rust"],
+			template: { templateName: "rust" },
+		},
+		{
+			name: "templateId",
+			args: ["--template-id", "11111111-2222-3333-4444-555555555555"],
+			template: { templateId: "11111111-2222-3333-4444-555555555555" },
+		},
+	])("sends $name to the API without overriding its egress policy", async ({ args, template }) => {
+		const body = await createBody(args)
 
 		expect(body).toMatchObject({
-			templateName: "rust",
+			...template,
 			clientType: "harness",
 		})
 		expect(body).not.toHaveProperty("spec")
