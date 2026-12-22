@@ -1382,7 +1382,9 @@ describe("kimchictl workspace backups", () => {
 		expect(group.lines.join("\n")).toContain("backups")
 		expect(group.lines.join("\n")).toContain("restore")
 		expect(backups.lines.join("\n")).toContain("Only the workspace creator")
+		expect(backups.lines.join("\n")).toContain("unspecified")
 		expect(restore.lines.join("\n")).toContain("Creates a NEW workspace")
+		expect(restore.lines.join("\n")).toContain("exits 0")
 	})
 })
 
@@ -1462,6 +1464,13 @@ describe("kimchictl workspace restore", () => {
 		])
 	})
 
+	it("preserves a non-harness client type", async () => {
+		const { code, createBody } = await restoreCall({ source: { clientType: "console-client" } })
+
+		expect(code).toBe(0)
+		expect(createBody?.clientType).toBe("console-client")
+	})
+
 	it("falls back to source resources when the template was deleted", async () => {
 		const { code, createBody } = await restoreCall({ templateStatus: 404 })
 
@@ -1523,11 +1532,12 @@ describe("kimchictl workspace restore", () => {
 		expect(errors.join("\n")).toContain("was not found")
 	})
 
-	it("keeps the template and restores when its lookup fails", async () => {
+	it("warns, keeps the template, and restores when its lookup fails", async () => {
 		const lookup = await restoreCall({ templateStatus: 500 })
 
 		expect(lookup.code).toBe(0)
-		expect(lookup.errors).toEqual([])
+		expect(lookup.errors.join("\n")).toContain("could not verify template tpl-1; keeping it for restore")
+		expect(lookup.errors.join("\n")).toContain("HTTP 500")
 		expect(lookup.createCalls).toBe(1)
 		expect(lookup.createBody).toMatchObject({
 			templateId: "tpl-1",

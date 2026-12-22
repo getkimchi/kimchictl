@@ -710,6 +710,7 @@ const BACKUPS_USAGE = `Usage:
 
 Lists volume backups for a workspace. Only the workspace creator may list
 backups; environments without the backup operator report no backups.
+Statuses are creating, ready, failed, or unspecified (unknown; not restorable).
 
 Options:
   --output <format>   Output format: table | json (default: table)
@@ -775,6 +776,8 @@ const RESTORE_USAGE = `Usage:
 
 Creates a NEW workspace from a READY volume backup. The source workspace stays
 unchanged; the restored workspace gets its own alias and connection link.
+If ACTIVE is not reached before the timeout, restore warns and exits 0,
+like workspace create.
 
 Options:
   --backup <id>       READY backup to restore (required)
@@ -824,7 +827,12 @@ async function runRestore(args: string[], deps: WorkspaceDeps): Promise<number> 
 		try {
 			await getWorkspaceTemplate(key, source.templateId, apiOptions)
 		} catch (err) {
-			if (err instanceof RemoteAuthError && err.statusCode === 404) useTemplate = false
+			if (err instanceof RemoteAuthError && err.statusCode === 404) {
+				useTemplate = false
+			} else {
+				const reason = err instanceof Error ? err.message : String(err)
+				console.error(`  ⚠ could not verify template ${source.templateId}; keeping it for restore: ${reason}`)
+			}
 		}
 	}
 
