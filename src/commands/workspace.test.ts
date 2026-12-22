@@ -130,6 +130,25 @@ describe("kimchictl workspace (group dispatch)", () => {
 // ---------------------------------------------------------------- create
 
 describe("kimchictl workspace create", () => {
+	async function createBody(args: string[]): Promise<Record<string, unknown>> {
+		const bodies: Record<string, unknown>[] = []
+		const rawFetch = stubFetch(async (url, init) => {
+			if (url.endsWith("workspace-tokens:verifyKey")) return jsonResponse({ organizationId: "org-1" })
+			if (url.endsWith("/workspaces") && init?.method === "POST") {
+				bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+				return jsonResponse(wsJson({ status: "ACTIVE" }))
+			}
+			throw new Error(`unexpected: ${init?.method ?? "GET"} ${url}`)
+		})
+
+		const { code } = await run(["create", ...args, "--no-wait"], rawFetch as typeof globalThis.fetch)
+
+		expect(code).toBe(0)
+		const [body] = bodies
+		if (!body) throw new Error("create request was not sent")
+		return body
+	}
+
 	it("creates, waits for ACTIVE, and prints the alias on stdout", async () => {
 		const fetch = apiFetch([
 			{
@@ -244,6 +263,8 @@ describe("kimchictl workspace create", () => {
 			["--storage", "20Gi"],
 			["--dep", "jq"],
 			["--egress-allow", "*.example.com"],
+			["--egress-default-allow"],
+			["--egress-default-deny"],
 			["--init-script", "echo hi"],
 		]) {
 			const { code, errors } = await run(["create", "--template", "node", ...specFlag], apiFetch([]))
@@ -261,67 +282,96 @@ describe("kimchictl workspace create", () => {
 		expect(errors.some((e) => e.includes("--template and --template-id"))).toBe(true)
 	})
 
-	it("sends templateName to the API", async () => {
-		const calls: { body?: unknown }[] = []
-		const rawFetch = stubFetch(async (url, init) => {
-			if (url.endsWith("workspace-tokens:verifyKey")) return jsonResponse({ organizationId: "org-1" })
-			if (url.endsWith("/workspaces") && init?.method === "POST") {
-				calls.push({ body: JSON.parse(String(init.body)) })
-				return jsonResponse(wsJson({ status: "ACTIVE" }))
-			}
-			throw new Error(`unexpected: ${init?.method ?? "GET"} ${url}`)
-		})
+	it("allows egress by default without explicit spec flags", async () => {
+		const body = await createBody([])
 
-		await run(["create", "--template", "rust", "--no-wait"], rawFetch as typeof globalThis.fetch)
+		expect(body).toMatchObject({ spec: { egressPolicy: { denyByDefault: false } } })
+	})
 
-		expect(calls[0]?.body).toMatchObject({
-			templateName: "rust",
+	it.each([
+		{
+			name: "--egress-allow",
+			args: ["--egress-allow", "api.github.com"],
+			egressPolicy: { allowed: ["api.github.com"] },
+		},
+		{
+			name: "--egress-deny",
+			args: ["--egress-deny", "telemetry.example.com"],
+			egressPolicy: { denied: ["telemetry.example.com"] },
+		},
+	])("allows egress by default with only $name", async ({ args, egressPolicy }) => {
+		const body = await createBody(args)
+
+		expect(body).toMatchObject({ spec: { egressPolicy: { denyByDefault: false, ...egressPolicy } } })
+	})
+
+	it("supports opting out with --egress-default-deny", async () => {
+		const body = await createBody(["--egress-default-deny"])
+
+		expect(body).toMatchObject({ spec: { egressPolicy: { denyByDefault: true } } })
+	})
+
+	it("rejects contradictory egress default flags without calling the API", async () => {
+		const { code, errors } = await run(["create", "--egress-default-allow", "--egress-default-deny"], apiFetch([]))
+
+		expect(code).toBe(2)
+		expect(errors.some((line) => line.includes("mutually exclusive"))).toBe(true)
+	})
+
+	it.each([
+		{
+			name: "templateName",
+			args: ["--template", "rust"],
+			template: { templateName: "rust" },
+		},
+		{
+			name: "templateId",
+			args: ["--template-id", "11111111-2222-3333-4444-555555555555"],
+			template: { templateId: "11111111-2222-3333-4444-555555555555" },
+		},
+	])("sends $name to the API without overriding its egress policy", async ({ args, template }) => {
+		const body = await createBody(args)
+
+		expect(body).toMatchObject({
+			...template,
 			clientType: "harness",
 		})
+		expect(body).not.toHaveProperty("spec")
 		// The workspace provisions its own agent token — no user credential is sent.
-		expect(calls[0]?.body).not.toHaveProperty("options")
+		expect(body).not.toHaveProperty("options")
 	})
 
 	it("sends spec fields to the API", async () => {
-		const calls: { body?: unknown }[] = []
-		const rawFetch = stubFetch(async (url, init) => {
-			if (url.endsWith("workspace-tokens:verifyKey")) return jsonResponse({ organizationId: "org-1" })
-			if (url.endsWith("/workspaces") && init?.method === "POST") {
-				calls.push({ body: JSON.parse(String(init.body)) })
-				return jsonResponse(wsJson({ status: "ACTIVE" }))
-			}
-			throw new Error(`unexpected: ${init?.method ?? "GET"} ${url}`)
-		})
+		const body = await createBody([
+			"--cpu",
+			"500m",
+			"--memory",
+			"2Gi",
+			"--storage",
+			"10Gi",
+			"--dep",
+			"jq",
+			"--dep",
+			"node@22",
+			"--egress-allow",
+			"*.example.com",
+			"--egress-deny",
+			"telemetry.example.com",
+			"--egress-default-allow",
+		])
 
-		await run(
-			[
-				"create",
-				"--cpu",
-				"500m",
-				"--memory",
-				"2Gi",
-				"--storage",
-				"10Gi",
-				"--dep",
-				"jq",
-				"--dep",
-				"node@22",
-				"--egress-allow",
-				"*.example.com",
-				"--egress-default-allow",
-				"--no-wait",
-			],
-			rawFetch as typeof globalThis.fetch,
-		)
-
-		expect(calls[0]?.body).toMatchObject({
+		expect(body).toMatchObject({
 			spec: {
 				resources: { cpu: "500m", memory: "2Gi", pvcSize: "10Gi" },
 				dependencies: ["jq", "node@22"],
-				egressPolicy: { denyByDefault: false, allowed: ["*.example.com"] },
+				egressPolicy: {
+					denyByDefault: false,
+					allowed: ["*.example.com"],
+					denied: ["telemetry.example.com"],
+				},
 			},
 		})
-		expect(calls[0]?.body).not.toHaveProperty("options")
+		expect(body).not.toHaveProperty("options")
 	})
 
 	it("rejects positional arguments and bad timeouts as usage errors", async () => {
