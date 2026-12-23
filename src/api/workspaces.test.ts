@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { jsonResponse, stubFetch } from "../test-support.js"
-import { type UpdateWorkspaceInput, updateWorkspace } from "./workspaces.js"
+import { createWorkspace, getWorkspace, type UpdateWorkspaceInput, updateWorkspace } from "./workspaces.js"
 
 const BASE = "https://api.example.test"
 const WORKSPACE_ID = "11111111-2222-3333-4444-555555555555"
@@ -105,5 +105,84 @@ describe("workspace update", () => {
 		await expect(
 			updateWorkspace("key-1", WORKSPACE_ID, { cpu: "2" }, { endpoint: BASE, orgId: "org-1", fetch }),
 		).rejects.toThrow("workspace is not suspended")
+	})
+})
+
+describe("workspace backup restore support", () => {
+	it("retains raw restore configuration when mapping a workspace", async () => {
+		const fetch = fetchReturning(
+			() =>
+				jsonResponse({
+					...WORKSPACE_JSON,
+					templateId: "template-1",
+					idleTimeout: "0s",
+					secretReferences: { secrets: { mappings: { GITHUB_TOKEN: "secret-1" } } },
+				}),
+			[],
+		)
+
+		const workspace = await getWorkspace("key-1", WORKSPACE_ID, { endpoint: BASE, orgId: "org-1", fetch })
+
+		expect(workspace).toMatchObject({
+			templateId: "template-1",
+			idleTimeout: "0s",
+			resources: { cpu: "750m", memory: "2Gi", pvcSize: "30Gi" },
+			secretReferences: { secrets: { mappings: { GITHUB_TOKEN: "secret-1" } } },
+		})
+	})
+
+	it("maps an explicit noSecrets marker", async () => {
+		const fetch = fetchReturning(() => jsonResponse({ ...WORKSPACE_JSON, secretReferences: { noSecrets: {} } }), [])
+
+		const workspace = await getWorkspace("key-1", WORKSPACE_ID, { endpoint: BASE, orgId: "org-1", fetch })
+
+		expect(workspace.secretReferences).toEqual({ noSecrets: {} })
+	})
+
+	it("creates a restored workspace with template, resources, secrets, and idle timeout", async () => {
+		const calls: ApiCall[] = []
+		const fetch = fetchReturning(() => jsonResponse(WORKSPACE_JSON), calls)
+
+		await createWorkspace("key-1", {
+			endpoint: BASE,
+			orgId: "org-1",
+			fetch,
+			description: "api work (restored)",
+			templateId: "template-1",
+			clientType: "console-client",
+			idleTimeout: "0s",
+			spec: {
+				snapshotId: "snap-1",
+				secretMappings: {},
+				resources: { cpu: "750m", memory: "2Gi", pvcSize: "30Gi" },
+			},
+		})
+
+		expect(calls[0]?.method).toBe("POST")
+		expect(calls[0]?.body).toEqual({
+			clientType: "console-client",
+			description: "api work (restored)",
+			templateId: "template-1",
+			idleTimeout: "0s",
+			spec: {
+				snapshotId: "snap-1",
+				secretMappings: {},
+				resources: { cpu: "750m", memory: "2Gi", pvcSize: "30Gi" },
+			},
+		})
+	})
+
+	it("defaults the restore client type to harness", async () => {
+		const calls: ApiCall[] = []
+		const fetch = fetchReturning(() => jsonResponse(WORKSPACE_JSON), calls)
+
+		await createWorkspace("key-1", {
+			endpoint: BASE,
+			orgId: "org-1",
+			fetch,
+			spec: { snapshotId: "snap-1" },
+		})
+
+		expect(calls[0]?.body).toEqual({ clientType: "harness", spec: { snapshotId: "snap-1" } })
 	})
 })

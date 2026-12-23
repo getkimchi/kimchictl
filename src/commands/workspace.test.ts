@@ -1297,6 +1297,396 @@ describe("kimchictl workspace delete", () => {
 	})
 })
 
+// ---------------------------------------------------------------- backups
+
+function backupJson(id: string, status = "STATUS_READY"): Record<string, unknown> {
+	return {
+		id,
+		workspaceId: "11111111-2222-3333-4444-555555555555",
+		status,
+		createTime: "2026-01-02T00:00:00Z",
+		snapshotTime: "2026-01-02T00:01:00Z",
+		...(status === "STATUS_FAILED" ? { failureReason: "CSI timeout" } : {}),
+	}
+}
+
+describe("kimchictl workspace backups", () => {
+	it("lists every backup page as a table and structured JSON", async () => {
+		const fetch = apiFetch([
+			{ method: "GET", match: /\/workspaces\?page\.limit=/, respond: () => jsonResponse({ items: [wsJson()] }) },
+			{
+				method: "GET",
+				match: /\/snapshots\?/,
+				respond: (call) =>
+					call % 2 === 1
+						? jsonResponse({ items: [backupJson("snap-1")], nextPageCursor: "next" })
+						: jsonResponse({ items: [backupJson("snap-2", "STATUS_FAILED")] }),
+			},
+		])
+
+		const table = await run(["backups", "bright-oak"], fetch)
+		expect(table.code).toBe(0)
+		const rows = table.lines[0]?.split("\n") ?? []
+		expect(rows[0]).toBe("ID      STATUS  CREATED                   SNAPSHOT TIME             FAILURE")
+		expect(rows[1]).toBe("snap-1  ready   2026-01-02T00:00:00.000Z  2026-01-02T00:01:00.000Z  -")
+		expect(rows[2]).toContain("snap-2")
+		expect(rows[2]).toContain("failed")
+		expect(rows[2]).toContain("CSI timeout")
+
+		const json = await run(["backups", "bright-oak", "--output", "json"], fetch)
+		expect(json.code).toBe(0)
+		expect(JSON.parse(json.lines.join(""))).toEqual([
+			{
+				id: "snap-1",
+				workspaceId: "11111111-2222-3333-4444-555555555555",
+				status: "ready",
+				createdAt: "2026-01-02T00:00:00.000Z",
+				snapshotAt: "2026-01-02T00:01:00.000Z",
+			},
+			{
+				id: "snap-2",
+				workspaceId: "11111111-2222-3333-4444-555555555555",
+				status: "failed",
+				createdAt: "2026-01-02T00:00:00.000Z",
+				snapshotAt: "2026-01-02T00:01:00.000Z",
+				failureReason: "CSI timeout",
+			},
+		])
+	})
+
+	it("renders an unavailable backup operator as empty output", async () => {
+		const fetch = apiFetch([
+			{ method: "GET", match: /\/workspaces\?page\.limit=/, respond: () => jsonResponse({ items: [wsJson()] }) },
+			{ method: "GET", match: /\/snapshots\?/, respond: () => jsonResponse({}, 404) },
+		])
+
+		const table = await run(["backups", "bright-oak"], fetch)
+		const json = await run(["backups", "bright-oak", "-o", "json"], fetch)
+
+		expect(table.lines).toEqual(["ID  STATUS  CREATED  SNAPSHOT TIME  FAILURE"])
+		expect(JSON.parse(json.lines.join(""))).toEqual([])
+	})
+
+	it.each([["backups"], ["backups", "one", "two"], ["backups", "one", "--output", "yaml"]].map((args) => ({ args })))(
+		"rejects invalid arguments before requests: $args",
+		async ({ args }) => {
+			expect((await run(args, apiFetch([]))).code).toBe(2)
+		},
+	)
+
+	it("prints group and verb help with both recovery commands", async () => {
+		const group = await run(["help"], apiFetch([]))
+		const backups = await run(["backups", "--help"], apiFetch([]))
+		const restore = await run(["restore", "--help"], apiFetch([]))
+
+		expect(group.lines.join("\n")).toContain("backups")
+		expect(group.lines.join("\n")).toContain("restore")
+		expect(backups.lines.join("\n")).toContain("Only the workspace creator")
+		expect(backups.lines.join("\n")).toContain("unspecified")
+		expect(restore.lines.join("\n")).toContain("Creates a NEW workspace")
+		expect(restore.lines.join("\n")).toContain("exits 0")
+	})
+})
+
+// ---------------------------------------------------------------- restore
+
+describe("kimchictl workspace restore", () => {
+	interface RestoreCallOptions {
+		source?: WorkspaceOverrides
+		snapshots?: Record<string, unknown>[]
+		templateStatus?: number
+		createStatus?: number
+		args?: string[]
+	}
+
+	async function restoreCall(options: RestoreCallOptions = {}) {
+		let createBody: Record<string, unknown> | undefined
+		let createCalls = 0
+		const source = wsJson({
+			templateId: "tpl-1",
+			idleTimeout: "0s",
+			secretReferences: { secrets: { mappings: { GITHUB_TOKEN: "secret-1" } } },
+			...options.source,
+		})
+		const snapshots = options.snapshots ?? [backupJson("snap-1")]
+		const rawFetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			if (method === "POST" && url.endsWith("workspace-tokens:verifyKey")) {
+				return jsonResponse({ organizationId: "org-1", userId: "user-7" })
+			}
+			if (method === "GET" && url.endsWith("/workspaces/11111111-2222-3333-4444-555555555555"))
+				return jsonResponse(source)
+			if (method === "GET" && url.includes("/snapshots?")) return jsonResponse({ items: snapshots })
+			if (method === "GET" && url.endsWith("/workspace-templates/tpl-1")) {
+				const status = options.templateStatus ?? 200
+				return status === 200
+					? jsonResponse({ id: "tpl-1", name: "python", spec: {} })
+					: jsonResponse({ message: "template unavailable" }, status)
+			}
+			if (method === "POST" && url.endsWith("/organizations/org-1/workspaces")) {
+				createCalls += 1
+				createBody = JSON.parse(String(init?.body)) as Record<string, unknown>
+				const status = options.createStatus ?? 200
+				return status === 200
+					? jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak" }))
+					: jsonResponse({ message: "restore rejected" }, status)
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const result = await run(
+			["restore", "11111111-2222-3333-4444-555555555555", "--backup", "snap-1", "--no-wait", ...(options.args ?? [])],
+			rawFetch,
+		)
+		return { ...result, createBody, createCalls }
+	}
+
+	it("creates a new workspace from a ready backup and preserves template configuration", async () => {
+		const { code, lines, errors, createBody } = await restoreCall()
+
+		expect(code).toBe(0)
+		expect(errors).toEqual([])
+		expect(createBody).toEqual({
+			clientType: "harness",
+			description: "api work (restored)",
+			templateId: "tpl-1",
+			idleTimeout: "0s",
+			spec: { snapshotId: "snap-1", secretMappings: { GITHUB_TOKEN: "secret-1" } },
+		})
+		expect(lines).toEqual([
+			"✓ restored bright-oak-otter from snap-1 as restored-oak (active)",
+			"",
+			"  Connect:",
+			"    $ ssh restored-oak.remote.kimchi.dev",
+			"    $ https://app.kimchi.dev/remote-sessions/restored-id/ide",
+			"",
+			"restored-oak",
+		])
+	})
+
+	it("preserves a non-harness client type", async () => {
+		const { code, createBody } = await restoreCall({ source: { clientType: "console-client" } })
+
+		expect(code).toBe(0)
+		expect(createBody?.clientType).toBe("console-client")
+	})
+
+	it("falls back to source resources when the template was deleted", async () => {
+		const { code, createBody } = await restoreCall({ templateStatus: 404 })
+
+		expect(code).toBe(0)
+		expect(createBody).not.toHaveProperty("templateId")
+		expect(createBody).toMatchObject({
+			spec: {
+				snapshotId: "snap-1",
+				resources: { cpu: "2", memory: "4Gi", pvcSize: "20Gi" },
+			},
+		})
+	})
+
+	it("restores without a template and preserves an explicit noSecrets marker", async () => {
+		const { code, createBody } = await restoreCall({
+			source: { templateId: undefined, secretReferences: { noSecrets: {} }, idleTimeout: undefined },
+			args: ["--desc", "Recovered workspace"],
+		})
+
+		expect(code).toBe(0)
+		expect(createBody).toEqual({
+			clientType: "harness",
+			description: "Recovered workspace",
+			spec: {
+				snapshotId: "snap-1",
+				resources: { cpu: "2", memory: "4Gi", pvcSize: "20Gi" },
+				secretMappings: {},
+			},
+		})
+	})
+
+	it("omits unset secret mappings and never injects direct-create egress defaults", async () => {
+		const { code, createBody } = await restoreCall({
+			source: { templateId: undefined, secretReferences: undefined, idleTimeout: undefined },
+		})
+
+		expect(code).toBe(0)
+		expect(createBody).toMatchObject({ spec: { snapshotId: "snap-1" } })
+		expect(createBody?.spec).not.toHaveProperty("secretMappings")
+		expect(createBody?.spec).not.toHaveProperty("egressPolicy")
+	})
+
+	it.each(["STATUS_CREATING", "STATUS_FAILED", "STATUS_UNSPECIFIED"])(
+		"rejects a %s backup without creating",
+		async (status) => {
+			const { code, lines, errors, createCalls } = await restoreCall({
+				snapshots: [backupJson("snap-1", status)],
+			})
+
+			expect(code).toBe(1)
+			expect(lines).toEqual([])
+			expect(createCalls).toBe(0)
+			expect(errors.join("\n")).toContain("only ready backups can be restored")
+		},
+	)
+
+	it("rejects a missing backup without creating", async () => {
+		const { code, createCalls, errors } = await restoreCall({ snapshots: [] })
+
+		expect(code).toBe(1)
+		expect(createCalls).toBe(0)
+		expect(errors.join("\n")).toContain("was not found")
+	})
+
+	it("rejects duplicate backup IDs without creating", async () => {
+		const { code, createCalls, errors } = await restoreCall({
+			snapshots: [backupJson("snap-1"), backupJson("snap-1")],
+		})
+
+		expect(code).toBe(1)
+		expect(createCalls).toBe(0)
+		expect(errors.join("\n")).toContain("is ambiguous")
+	})
+
+	it("warns, keeps the template, and restores when its lookup fails", async () => {
+		const lookup = await restoreCall({ templateStatus: 500 })
+
+		expect(lookup.code).toBe(0)
+		expect(lookup.errors.join("\n")).toContain("could not verify template tpl-1; keeping it for restore")
+		expect(lookup.errors.join("\n")).toContain("HTTP 500")
+		expect(lookup.createCalls).toBe(1)
+		expect(lookup.createBody).toMatchObject({
+			templateId: "tpl-1",
+			spec: { snapshotId: "snap-1" },
+		})
+		expect(lookup.createBody?.spec).not.toHaveProperty("resources")
+	})
+
+	it("does not print success when restore creation fails", async () => {
+		const create = await restoreCall({ createStatus: 400 })
+
+		expect(create.code).toBe(1)
+		expect(create.lines).toEqual([])
+		expect(create.errors.join("\n")).toContain("restore rejected")
+	})
+
+	it.each(
+		[
+			["restore"],
+			["restore", "one", "two", "--backup", "snap-1"],
+			["restore", "one"],
+			["restore", "one", "--backup", " "],
+			["restore", "one", "--backup", "snap-1", "--desc", " "],
+			["restore", "one", "--backup", "snap-1", "--timeout", "0"],
+		].map((args) => ({ args })),
+	)("rejects invalid arguments before requests: $args", async ({ args }) => {
+		expect((await run(args, apiFetch([]))).code).toBe(2)
+	})
+
+	it("waits for ACTIVE and prints the restored alias last", async () => {
+		const fetch = apiFetch([
+			{
+				method: "GET",
+				match: /\/workspaces\/11111111-2222-3333-4444-555555555555$/,
+				respond: () => jsonResponse(wsJson()),
+			},
+			{ method: "GET", match: /\/snapshots\?/, respond: () => jsonResponse({ items: [backupJson("snap-1")] }) },
+			{
+				method: "POST",
+				match: /\/organizations\/org-1\/workspaces$/,
+				respond: () => jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak", status: "INITIALIZING" })),
+			},
+			{
+				method: "GET",
+				match: /\/workspaces\/restored-id$/,
+				respond: () => jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak" })),
+			},
+		])
+
+		const writes: string[] = []
+		const { code, lines } = await run(
+			["restore", "11111111-2222-3333-4444-555555555555", "--backup", "snap-1"],
+			fetch,
+			{
+				sleep: async () => {},
+				stderr: (chunk) => writes.push(chunk),
+			},
+		)
+
+		expect(code).toBe(0)
+		expect(lines[0]).toBe("✓ restored bright-oak-otter from snap-1 as restored-oak (initializing)")
+		expect(lines[lines.length - 1]).toBe("restored-oak")
+		expect(writes.join("")).toContain("waiting")
+	})
+
+	it("matches create-style timeout warning and exit behavior", async () => {
+		const fetch = apiFetch([
+			{
+				method: "GET",
+				match: /\/workspaces\/11111111-2222-3333-4444-555555555555$/,
+				respond: () => jsonResponse(wsJson()),
+			},
+			{ method: "GET", match: /\/snapshots\?/, respond: () => jsonResponse({ items: [backupJson("snap-1")] }) },
+			{
+				method: "POST",
+				match: /\/organizations\/org-1\/workspaces$/,
+				respond: () => jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak", status: "INITIALIZING" })),
+			},
+			{
+				method: "GET",
+				match: /\/workspaces\/restored-id$/,
+				respond: () => jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak", status: "INITIALIZING" })),
+			},
+		])
+
+		vi.useFakeTimers()
+		try {
+			const { code, lines, errors } = await run(
+				["restore", "11111111-2222-3333-4444-555555555555", "--backup", "snap-1", "--timeout", "1"],
+				fetch,
+				{
+					sleep: async (ms) => {
+						vi.setSystemTime(Date.now() + ms)
+					},
+					stderr: () => {},
+				},
+			)
+
+			expect(code).toBe(0)
+			expect(lines[lines.length - 1]).toBe("restored-oak")
+			expect(errors.join("\n")).toContain("workspace still initializing")
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it("keeps source lookup, snapshots, and restore creation on the EU control plane", async () => {
+		const calls: Array<{ url: string; headers: Headers }> = []
+		const fetch = stubFetch(async (url, init) => {
+			const method = init?.method ?? "GET"
+			calls.push({ url, headers: new Headers(init?.headers) })
+			if (method === "GET" && url.endsWith("/workspaces/11111111-2222-3333-4444-555555555555"))
+				return jsonResponse(wsJson())
+			if (method === "GET" && url.includes("/snapshots?")) return jsonResponse({ items: [backupJson("snap-1")] })
+			if (method === "POST" && url.endsWith("/workspaces")) {
+				return jsonResponse(wsJson({ id: "restored-id", alias: "restored-oak" }))
+			}
+			throw new Error(`unexpected request: ${method} ${url}`)
+		})
+
+		const { code } = await run(
+			["restore", "11111111-2222-3333-4444-555555555555", "--backup", "snap-1", "--no-wait"],
+			fetch,
+			{},
+			{ ...oauthEntry("org-eu"), region: "eu" },
+		)
+
+		expect(code).toBe(0)
+		expect(calls).toHaveLength(3)
+		for (const call of calls) {
+			expect(new URL(call.url).origin).toBe("https://api.eu.cast.ai")
+			expect(call.headers.get("X-CastAi-Organization-Id")).toBe("org-eu")
+		}
+	})
+})
+
 // ---------------------------------------------------------------- regional routing
 
 describe("kimchictl workspace EU control-plane routing", () => {

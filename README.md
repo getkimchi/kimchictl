@@ -103,6 +103,8 @@ kimchictl workspace update <name> [update flags] [--reboot]   Update configurati
 kimchictl workspace delete <name> [--force]
 kimchictl workspace suspend <name>                  Hibernate a workspace
 kimchictl workspace resume <name> [--no-wait] [--timeout <seconds>]  Wake a suspended workspace (waits for ACTIVE)
+kimchictl workspace backups <name> [--output table|json]       List workspace volume backups
+kimchictl workspace restore <name> --backup <id> [--desc "..."] [--no-wait] [--timeout <seconds>]
 
 kimchictl templates list [--output table|json]
 kimchictl templates get <name-or-id> [--output text|json]
@@ -124,6 +126,10 @@ kimchictl version                     Print the version
 `workspace update` changes resources, egress, secret references, or the idle timeout on a suspended workspace. Updating an active workspace requires `--reboot`, which requests a restart after applying the changes. Use `--idle-timeout 0` to disable automatic hibernation; positive values are seconds (minimum 3600). PVC storage cannot be shrunk. Any egress flag replaces the complete egress policy, with deny-by-default enforced unless `--egress-default-allow` is explicitly set; the secret flags replace the complete secret mapping. See `kimchictl workspace update --help` for all flags.
 
 `workspace resume` waits for ACTIVE (bounded by `--timeout <seconds>`, default 60) and exits non-zero when the workspace isn't active by the deadline, so `kimchictl workspace resume <name> && kimchictl ssh <name>` won't proceed against a workspace that isn't ready.
+
+`workspace backups` lists volume backups with `creating`, `ready`, `failed`, or `unspecified` status. `unspecified` represents an unknown or unrecognized server status and cannot be restored. Only the workspace creator can list backups. Environments without the backup operator report no backups.
+
+`workspace restore` creates a **new workspace** from a `ready` backup and leaves the source workspace untouched. The restored workspace receives its own alias and connection link. Restore preserves the source template, client type, secret mappings, and idle timeout when applicable; if the template was deleted, it falls back to the source resource sizes without the template's dependencies, startup script, or network rules. By default the command waits for ACTIVE (bounded by `--timeout <seconds>`, default 60), prints connection details, and writes the new alias as the final stdout line. If the deadline expires before the workspace becomes ACTIVE, restore prints a warning and exits 0, like `workspace create`. Use `--no-wait` to return after creation and `--desc` to override the default `<source name> (restored)` description.
 
 ## Sharing auth with the kimchi agent
 
