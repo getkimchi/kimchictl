@@ -116,4 +116,20 @@ describe("listWorkspaceSnapshots", () => {
 			listWorkspaceSnapshots("key-1", WORKSPACE_ID, { endpoint: BASE, orgId: "org-1", fetch }),
 		).rejects.toThrow("Repeated nextPageCursor")
 	})
+
+	it("rejects distinct cursors that exceed the page hard cap", async () => {
+		let requests = 0
+		const fetch = stubFetch(async () => {
+			requests += 1
+			return jsonResponse({
+				items: [snapshot(`snap-${requests}`, "STATUS_READY")],
+				nextPageCursor: `cursor-${requests}`,
+			})
+		})
+
+		await expect(
+			listWorkspaceSnapshots("key-1", WORKSPACE_ID, { endpoint: BASE, orgId: "org-1", fetch }),
+		).rejects.toThrow("Workspace snapshot pagination exceeded 10 pages")
+		expect(requests).toBe(10)
+	})
 })

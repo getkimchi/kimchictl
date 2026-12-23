@@ -1513,16 +1513,19 @@ describe("kimchictl workspace restore", () => {
 		expect(createBody?.spec).not.toHaveProperty("egressPolicy")
 	})
 
-	it.each(["STATUS_CREATING", "STATUS_FAILED"])("rejects a %s backup without creating", async (status) => {
-		const { code, lines, errors, createCalls } = await restoreCall({
-			snapshots: [backupJson("snap-1", status)],
-		})
+	it.each(["STATUS_CREATING", "STATUS_FAILED", "STATUS_UNSPECIFIED"])(
+		"rejects a %s backup without creating",
+		async (status) => {
+			const { code, lines, errors, createCalls } = await restoreCall({
+				snapshots: [backupJson("snap-1", status)],
+			})
 
-		expect(code).toBe(1)
-		expect(lines).toEqual([])
-		expect(createCalls).toBe(0)
-		expect(errors.join("\n")).toContain("only ready backups can be restored")
-	})
+			expect(code).toBe(1)
+			expect(lines).toEqual([])
+			expect(createCalls).toBe(0)
+			expect(errors.join("\n")).toContain("only ready backups can be restored")
+		},
+	)
 
 	it("rejects a missing backup without creating", async () => {
 		const { code, createCalls, errors } = await restoreCall({ snapshots: [] })
@@ -1530,6 +1533,16 @@ describe("kimchictl workspace restore", () => {
 		expect(code).toBe(1)
 		expect(createCalls).toBe(0)
 		expect(errors.join("\n")).toContain("was not found")
+	})
+
+	it("rejects duplicate backup IDs without creating", async () => {
+		const { code, createCalls, errors } = await restoreCall({
+			snapshots: [backupJson("snap-1"), backupJson("snap-1")],
+		})
+
+		expect(code).toBe(1)
+		expect(createCalls).toBe(0)
+		expect(errors.join("\n")).toContain("is ambiguous")
 	})
 
 	it("warns, keeps the template, and restores when its lookup fails", async () => {
