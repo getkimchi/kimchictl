@@ -4,8 +4,10 @@ import { verifyApiKey } from "../api/keys.js"
 import { apiOptionsForCredential } from "../api/options.js"
 import { resolveWorkspace } from "../api/resolver.js"
 import { formatAge, formatBytes, formatMillicores } from "../api/resources.js"
+import { listWorkspaceSnapshots, type WorkspaceBackup } from "../api/snapshots.js"
+import { getWorkspaceTemplate } from "../api/templates.js"
 import { resumeWorkspace, suspendWorkspace } from "../api/tokens.js"
-import { type ApiOptions, RemoteNetworkError } from "../api/types.js"
+import { type ApiOptions, RemoteAuthError, RemoteNetworkError } from "../api/types.js"
 import { waitForWorkspaceActive } from "../api/wait.js"
 import {
 	type CreateWorkspaceSpec,
@@ -52,6 +54,8 @@ Verbs:
   delete   Delete a workspace  (alias: rm)
   suspend  Suspend (hibernate) a workspace
   resume   Resume a suspended workspace (waits for ACTIVE)
+  backups  List workspace volume backups
+  restore  Restore a backup into a new workspace (waits for ACTIVE)
 
 Create options:
   --desc <text>              Description
@@ -105,6 +109,10 @@ export async function runWorkspace(args: string[], deps: WorkspaceDeps = {}): Pr
 			return runSuspend(rest, deps)
 		case "resume":
 			return runResume(rest, deps)
+		case "backups":
+			return runBackups(rest, deps)
+		case "restore":
+			return runRestore(rest, deps)
 		case "help":
 		case "--help":
 		case "-h":
@@ -695,9 +703,190 @@ Options:
 	return 0
 }
 
+// ---------------------------------------------------------------- backups
+
+const BACKUPS_USAGE = `Usage:
+  kimchictl workspace backups <name> [options]
+
+Lists volume backups for a workspace. Only the workspace creator may list
+backups; environments without the backup operator report no backups.
+Statuses are creating, ready, failed, or unspecified (unknown; not restorable).
+
+Options:
+  --output <format>   Output format: table | json (default: table)
+  --help              Show this help`
+
+async function runBackups(args: string[], deps: WorkspaceDeps): Promise<number> {
+	const { values, positionals } = parseFlags("workspace backups", args, {
+		output: { type: "string", short: "o", default: "table" },
+	})
+	if (values.help) {
+		console.log(BACKUPS_USAGE)
+		return 0
+	}
+	if (positionals.length !== 1) {
+		throw new UsageError("kimchictl workspace backups: expected exactly one workspace name")
+	}
+	if (values.output !== "json" && values.output !== "table") {
+		throw new UsageError(
+			`kimchictl workspace backups: unsupported --output "${String(values.output)}" (expected table|json)`,
+		)
+	}
+
+	const credential = await resolveCredential(deps.env)
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const workspace = await resolveWorkspace(credential.bearer, positionals[0] ?? "", apiOptions)
+	const backups = await listWorkspaceSnapshots(credential.bearer, workspace.id, apiOptions)
+
+	if (values.output === "json") {
+		console.log(JSON.stringify(backups.map(serializeBackup), null, 2))
+		return 0
+	}
+
+	const rows = backups.map((backup) => [
+		backup.id,
+		backup.status,
+		formatBackupTimestamp(backup.createdAt),
+		formatBackupTimestamp(backup.snapshotAt),
+		backup.failureReason || "-",
+	])
+	console.log(formatTable(["ID", "STATUS", "CREATED", "SNAPSHOT TIME", "FAILURE"], rows))
+	return 0
+}
+
+function formatBackupTimestamp(value: Date | undefined): string {
+	return value?.toISOString() ?? "-"
+}
+
+function serializeBackup(backup: WorkspaceBackup): Record<string, unknown> {
+	return {
+		id: backup.id,
+		workspaceId: backup.workspaceId,
+		status: backup.status,
+		createdAt: backup.createdAt?.toISOString(),
+		snapshotAt: backup.snapshotAt?.toISOString(),
+		failureReason: backup.failureReason,
+	}
+}
+
+// ---------------------------------------------------------------- restore
+
+const RESTORE_USAGE = `Usage:
+  kimchictl workspace restore <name> --backup <id> [options]
+
+Creates a NEW workspace from a READY volume backup. The source workspace stays
+unchanged; the restored workspace gets its own alias and connection link.
+If ACTIVE is not reached before the timeout, restore warns and exits 0,
+like workspace create.
+
+Options:
+  --backup <id>       READY backup to restore (required)
+  --desc <text>       Description (default: "<source name> (restored)")
+  --no-wait           Skip waiting for ACTIVE
+  --timeout <seconds> Wait timeout (default 60)
+  --help              Show this help`
+
+async function runRestore(args: string[], deps: WorkspaceDeps): Promise<number> {
+	const { values, positionals } = parseFlags("workspace restore", args, {
+		backup: { type: "string" },
+		desc: { type: "string" },
+		"no-wait": { type: "boolean" },
+		timeout: { type: "string", default: "60" },
+	})
+	if (values.help) {
+		console.log(RESTORE_USAGE)
+		return 0
+	}
+	if (positionals.length !== 1) {
+		throw new UsageError("kimchictl workspace restore: expected exactly one workspace name")
+	}
+	const backupId = requiredRestoreString(values.backup, "backup")
+	const description = values.desc === undefined ? undefined : requiredRestoreString(values.desc, "desc")
+	const timeoutSeconds = parseTimeoutSeconds(values.timeout, "workspace restore")
+
+	const credential = await resolveCredential(deps.env)
+	const key = credential.bearer
+	const apiOptions = apiOptionsForCredential(credential, { fetch: deps.fetch })
+	const source = await resolveWorkspace(key, positionals[0] ?? "", apiOptions)
+	const backups = await listWorkspaceSnapshots(key, source.id, apiOptions)
+	const matches = backups.filter((backup) => backup.id === backupId)
+	if (matches.length === 0) {
+		throw new RemoteNetworkError(`Backup "${backupId}" was not found for workspace "${source.alias}"`)
+	}
+	if (matches.length > 1) {
+		throw new RemoteNetworkError(`Backup "${backupId}" is ambiguous for workspace "${source.alias}"`)
+	}
+	const selected = matches[0]
+	if (!selected) throw new RemoteNetworkError(`Backup "${backupId}" could not be resolved`)
+	if (selected.status !== "ready") {
+		throw new RemoteNetworkError(`Backup "${backupId}" is ${selected.status}; only ready backups can be restored`)
+	}
+
+	let useTemplate = Boolean(source.templateId)
+	if (source.templateId) {
+		try {
+			await getWorkspaceTemplate(key, source.templateId, apiOptions)
+		} catch (err) {
+			if (err instanceof RemoteAuthError && err.statusCode === 404) {
+				useTemplate = false
+			} else {
+				const reason = err instanceof Error ? err.message : String(err)
+				console.error(`  ⚠ could not verify template ${source.templateId}; keeping it for restore: ${reason}`)
+			}
+		}
+	}
+
+	const secretMappings = restoreSecretMappings(source)
+	const spec: CreateWorkspaceSpec = {
+		snapshotId: selected.id,
+		...(secretMappings !== undefined ? { secretMappings } : {}),
+		...(!useTemplate && source.resources ? { resources: source.resources } : {}),
+	}
+	const sourceName = source.description.trim() || source.alias
+	const created = await createWorkspace(key, {
+		...apiOptions,
+		description: description ?? `${sourceName} (restored)`,
+		templateId: useTemplate ? source.templateId : undefined,
+		clientType: source.clientType || undefined,
+		idleTimeout: source.idleTimeout,
+		spec,
+	})
+	console.log(`✓ restored ${source.alias} from ${selected.id} as ${created.alias} (${created.status})`)
+
+	let current = created
+	if (!values["no-wait"]) {
+		current = await waitForActiveWithTicks(key, created.id, deps, timeoutSeconds * 1000, apiOptions)
+		if (current.status !== "active") {
+			console.error(`  ⚠ workspace still ${current.status} — check with: kimchictl workspace get ${created.alias}`)
+		}
+	}
+
+	if (current.uri) {
+		console.log()
+		for (const line of connectLines(current, deps.env)) console.log(line)
+		console.log()
+	}
+	console.log(current.alias)
+	return 0
+}
+
+function requiredRestoreString(value: unknown, flag: string): string {
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw new UsageError(`kimchictl workspace restore: --${flag} requires a non-empty value`)
+	}
+	return value.trim()
+}
+
+function restoreSecretMappings(workspace: Workspace): Record<string, string> | undefined {
+	const refs = workspace.secretReferences
+	if (!refs) return undefined
+	if ("noSecrets" in refs) return {}
+	return { ...refs.secrets.mappings }
+}
+
 // ---------------------------------------------------------------- shared
 
-/** Suspend/resume URLs embed the org id — resolve it when the credential didn't carry one. */
+/** Lifecycle and restore URLs embed the org id — resolve it when the credential didn't carry one. */
 async function resolveOrgId(key: string, options: ApiOptions): Promise<string> {
 	return options.organizationId ?? (await verifyApiKey(key, options)).organizationId
 }

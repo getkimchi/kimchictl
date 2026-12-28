@@ -26,9 +26,12 @@ const WORKSPACE_VERBS = [
 	"delete",
 	"suspend",
 	"resume",
+	"backups",
+	"restore",
 	"--all",
 	"--output",
 	"--desc",
+	"--backup",
 	"--cpu",
 	"--memory",
 	"--storage",
@@ -42,6 +45,7 @@ const WORKSPACE_VERBS = [
 	"--reboot",
 	"--force",
 	"--no-wait",
+	"--timeout",
 	"--help",
 ]
 

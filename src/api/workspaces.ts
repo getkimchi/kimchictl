@@ -18,6 +18,15 @@ const LIST_WORKSPACES_PAGE_HARD_CAP = 10
 
 export type WorkspaceStatus = "active" | "initializing" | "suspended" | "deleting" | "terminated"
 
+export interface WorkspaceResourceQuantities {
+	/** CPU request as a Kubernetes quantity string, e.g. "500m", "2". */
+	cpu?: string
+	/** Memory request as a Kubernetes quantity string, e.g. "1Gi", "512Mi". */
+	memory?: string
+	/** PVC size as a Kubernetes quantity string, e.g. "20Gi". */
+	pvcSize?: string
+}
+
 export interface Workspace {
 	/** Server id — also the command-line identifier (`workspace get <id>`, `ssh <id>`). */
 	id: string
@@ -35,6 +44,12 @@ export interface Workspace {
 	clientType: string
 	/** Template the workspace was created from, when set. */
 	templateName: string
+	templateId?: string
+	/** Raw provisioned sizes retained for backup restoration. */
+	resources?: WorkspaceResourceQuantities
+	/** Protobuf JSON duration; "0s" disables automatic hibernation. */
+	idleTimeout?: string
+	secretReferences?: WorkspaceSecretReferences
 	cpuMillicores?: number
 	ramBytes?: number
 	pvcSizeBytes?: number
@@ -135,17 +150,11 @@ export async function getWorkspace(apiKey: string, id: string, options?: Workspa
 
 /**
  * Create-time workspace parameters (mirrors the WorkspaceSpec proto).
- * Set either template fields or spec fields — never both.
+ * Ordinary creation sets either template fields or explicit spec parameters.
+ * Backup restoration may combine templateId with snapshotId/secretMappings.
  */
 export interface CreateWorkspaceSpec {
-	resources?: {
-		/** CPU request as a k8s quantity string, e.g. "500m", "2". */
-		cpu?: string
-		/** Memory request as a k8s quantity string, e.g. "1Gi", "512Mi". */
-		memory?: string
-		/** PVC size as a k8s quantity string, e.g. "20Gi". */
-		pvcSize?: string
-	}
+	resources?: WorkspaceResourceQuantities
 	/** CLI tools to install at boot, e.g. ["jq", "node@22"]. */
 	dependencies?: string[]
 	egressPolicy?: {
@@ -155,21 +164,27 @@ export interface CreateWorkspaceSpec {
 	}
 	/** Shell script executed at boot after dependency installation. */
 	initScript?: string
+	/** Volume snapshot used to initialize a restored workspace. */
+	snapshotId?: string
+	/** Secret environment mappings used during backup restoration. */
+	secretMappings?: Record<string, string>
 }
 
 export interface CreateWorkspaceOptions extends WorkspaceCommandOptions {
 	description?: string
 	templateName?: string
 	templateId?: string
+	clientType?: string
+	idleTimeout?: string
 	spec?: CreateWorkspaceSpec
 }
 
 /**
  * Create a workspace. Server generates the alias (like kap) — there is no
- * client-side name input. Set either template fields (templateName or
- * templateId) or explicit spec parameters, never both (the API rejects
- * both — proto: "conflicts with spec: set either template fields or
- * explicit parameters, never both"). Returns the created workspace
+ * client-side name input. Ordinary creation sets either template fields
+ * (templateName or templateId) or explicit spec parameters, never both;
+ * restore may combine templateId with snapshotId and secretMappings.
+ * Returns the created workspace
  * (status likely "initializing"; callers may poll getWorkspace until
  * "active").
  */
@@ -181,11 +196,12 @@ export async function createWorkspace(apiKey: string, options: CreateWorkspaceOp
 	// Build the request body — the Workspace message (gRPC-gateway body: "workspace").
 	// gRPC-gateway maps proto field names to camelCase JSON keys.
 	const body: Record<string, unknown> = {
-		clientType: HARNESS_CLIENT_TYPE,
+		clientType: options.clientType || HARNESS_CLIENT_TYPE,
 	}
 	if (options.description) body.description = options.description
 	if (options.templateName) body.templateName = options.templateName
 	if (options.templateId) body.templateId = options.templateId
+	if (options.idleTimeout !== undefined) body.idleTimeout = options.idleTimeout
 
 	const spec = options.spec
 	if (spec) {
@@ -206,6 +222,8 @@ export async function createWorkspace(apiKey: string, options: CreateWorkspaceOp
 			if (Object.keys(eg).length > 0) specBody.egressPolicy = eg
 		}
 		if (spec.initScript) specBody.initScript = spec.initScript
+		if (spec.snapshotId) specBody.snapshotId = spec.snapshotId
+		if (spec.secretMappings !== undefined) specBody.secretMappings = { ...spec.secretMappings }
 		if (Object.keys(specBody).length > 0) body.spec = specBody
 	}
 
@@ -340,6 +358,14 @@ export function mapWorkspace(raw: unknown, endpoint: string): Workspace {
 		spec && typeof spec.resources === "object" && spec.resources !== null
 			? (spec.resources as Record<string, unknown>)
 			: undefined
+	const resources: WorkspaceResourceQuantities | undefined = res
+		? {
+				cpu: typeof res.cpu === "string" ? res.cpu : undefined,
+				memory: typeof res.memory === "string" ? res.memory : undefined,
+				pvcSize: typeof res.pvcSize === "string" ? res.pvcSize : undefined,
+			}
+		: undefined
+	const secretReferences = mapWorkspaceSecretReferences(r.secretReferences)
 
 	return {
 		id,
@@ -352,9 +378,29 @@ export function mapWorkspace(raw: unknown, endpoint: string): Workspace {
 		cluster: typeof r.cluster === "string" ? r.cluster : "",
 		clientType: typeof r.clientType === "string" ? r.clientType : "",
 		templateName: typeof r.templateName === "string" ? r.templateName : "",
+		templateId: typeof r.templateId === "string" ? r.templateId : undefined,
+		resources,
+		idleTimeout: typeof r.idleTimeout === "string" ? r.idleTimeout : undefined,
+		secretReferences,
 		cpuMillicores: cpuQuantityToMillicores(res?.cpu),
 		ramBytes: byteQuantityToBytes(res?.memory),
 		pvcSizeBytes: byteQuantityToBytes(res?.pvcSize),
+	}
+}
+
+function mapWorkspaceSecretReferences(raw: unknown): WorkspaceSecretReferences | undefined {
+	if (typeof raw !== "object" || raw === null) return undefined
+	const refs = raw as Record<string, unknown>
+	if (typeof refs.noSecrets === "object" && refs.noSecrets !== null) return { noSecrets: {} }
+	if (typeof refs.secrets !== "object" || refs.secrets === null) return undefined
+	const mappings = (refs.secrets as Record<string, unknown>).mappings
+	if (typeof mappings !== "object" || mappings === null || Array.isArray(mappings)) return undefined
+	return {
+		secrets: {
+			mappings: Object.fromEntries(
+				Object.entries(mappings).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+			),
+		},
 	}
 }
 
